@@ -1,8 +1,10 @@
-# OpenCode Studio
+# IHarness
 
-OpenCode Studio — приложение для Windows 11 x64 на базе движка OpenCode 2.4.2. Desktop использует Electron, интерфейс — Solid, история — SQLite. Studio поставляется со своим исполняемым файлом, настройками и локальной службой. [Исходный релиз OpenCode](https://github.com/anomalyco/opencode/releases/tag/v2.4.2)
+OpenCode Studio — приложение проекта IHarness для Windows 11 x64 на базе движка OpenCode 2.4.2. Desktop использует Electron, интерфейс — Solid, история — SQLite. Studio поставляется со своим исполняемым файлом, настройками и локальной службой. [Исходный релиз OpenCode](https://github.com/anomalyco/opencode/releases/tag/v2.4.2)
 
 ## Запуск
+
+Готовые файлы для Windows доступны на странице релизов. [Скачать IHarness](https://github.com/Ahatina01/IHarness/releases/latest)
 
 Для установки текущему пользователю откройте `OpenCode-Studio-Setup-2.4.2-x64.exe`. После установки запустите OpenCode Studio из меню «Пуск». Portable можно запустить сразу после распаковки.
 
