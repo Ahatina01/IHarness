@@ -13,7 +13,7 @@ import { registerRendererScheme } from "./windows/scheme"
 // finished, and the first window should be on screen before the rest of the main process — a few
 // hundred milliseconds of module evaluation and layers — loads. Configuration and the scheme must
 // precede ready; the window is created the moment ready fires; everything else is imported after.
-configureApplication()
+const profile = configureApplication()
 
 if (acquireApplicationLock()) {
   captureLaunchLinks()
@@ -25,7 +25,7 @@ if (acquireApplicationLock()) {
     registerStorageSnapshotHandler()
     createEarlyWindow()
     marks.window = Date.now()
-    startSidecarProbe()
+    startSidecarProbe(profile.serviceFile)
 
     // The window's renderer is already loading. Its HTML and preloaded chunks are served from this
     // thread, so the bundle waits for that burst to be answered (or a cap) before it evaluates.

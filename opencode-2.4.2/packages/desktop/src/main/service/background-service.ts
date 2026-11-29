@@ -11,6 +11,7 @@ import { keptStages, serviceVersion, shouldRetryEnsure } from "./cli-version"
 import { DesktopCli } from "./desktop-cli"
 import { SidecarCredentials } from "./sidecar-credentials"
 import { takeSidecarProbe } from "./sidecar-probe"
+import { assertStudioServiceRegistration, isStudioServiceEndpoint, studioServiceCommand } from "../studio/profile"
 
 export * as BackgroundService from "./background-service"
 
@@ -62,14 +63,7 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
     setup.client.Service.ensure({
       file: setup.file,
       version,
-      // A fixed port makes a second contender fail to bind and back off; port 0 never collides, so two
-      // services could boot against the same database.
-      command: [
-        ...setup.cli.command,
-        "serve",
-        "--service",
-        ...(setup.isolated ? ["--hostname", "0.0.0.0", "--port", String(0x0c0c)] : []),
-      ],
+      command: studioServiceCommand(setup.cli.command),
       onStart: (reason, previousVersion) =>
         runFork(Effect.logInfo("v2 CLI background service starting", { reason, previousVersion })),
     })
@@ -84,10 +78,10 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
 
   const ready = yield* adopt(setup, service, false)
 
-  // Only packaged and isolated builds run a staged copy; any other binary sits in the source tree.
+  // Only packaged builds run a staged copy; the development binary sits in the source tree.
   // Keep both the bundled stage and the running server's stage so its executable stays on disk. This runs only
   // once `Service.ensure` settled which server runs, never for a probed one it may still replace.
-  if (mode === "initial" && (app.isPackaged || setup.isolated) && setup.cli.binary && ready.runningVersion)
+  if (mode === "initial" && app.isPackaged && setup.cli.binary && ready.runningVersion)
     runFork(
       cleanStages(setup.cli.binary, { keep: keptStages(setup.cli.version, ready.runningVersion) }).pipe(
         Effect.catch((error) => Effect.logError("failed to clean staged v2 CLIs", { error })),
@@ -101,27 +95,15 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   yield* Effect.logInfo("starting v2 background service")
   const path = yield* Path.Path
   const desktopCli = yield* DesktopCli.Service
-  const reuse = !app.isPackaged && process.env.OPENCODE_DESKTOP_REUSE_SERVER === "1"
-  const isolated = !app.isPackaged && !reuse && process.env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1"
   const cli = yield* desktopCli.resolve
-  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })
-
-  if (isolated) process.env.XDG_STATE_HOME = app.getPath("userData")
+  const version = serviceVersion({ channel: CHANNEL, isolated: false, mode, version: cli.version })
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
+  const state = process.env.XDG_STATE_HOME
+  if (!state) return yield* Effect.die(new Error("Studio state directory is not configured."))
+  const file = path.join(state, "opencode", "service.json")
+  yield* Effect.sync(() => assertStudioServiceRegistration(file))
 
-  const reuseFile = reuse ? process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined : undefined
-
-  const file = reuse
-    ? reuseFile
-    : process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"
-      ? path.join(
-          process.env.XDG_STATE_HOME ?? path.join(app.getPath("home"), ".local", "state"),
-          "opencode",
-          "service-local.json",
-        )
-      : undefined
-
-  return { cli, client, file, isolated, version }
+  return { cli, client, file, version }
 })
 
 const adopt = Effect.fn("BackgroundService.adopt")(function* (
@@ -132,11 +114,10 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
   const fs = yield* FileSystem.FileSystem
 
   if (service.auth?.type !== "basic") throw new Error("V2 CLI background service did not provide authentication")
+  if (!isStudioServiceEndpoint(service.url)) throw new Error("Studio requires an IPv4 loopback service.")
   const url = new URL(service.url)
 
-  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
-
-  const runningVersion = yield* fs.readFileString(setup.file ?? setup.client.fallback()).pipe(
+  const runningVersion = yield* fs.readFileString(setup.file).pipe(
     Effect.map(
       (text) =>
         Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(RegisteredService))(text))?.version,

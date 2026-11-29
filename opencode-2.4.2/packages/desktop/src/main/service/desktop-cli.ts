@@ -37,7 +37,7 @@ export const layer = Layer.effect(
 
     // A failed lookup (for example a stage copy that antivirus held open) runs again on the next use.
     const resolve = yield* DesktopCliState.make(
-      make().pipe(Effect.provide(yield* Effect.context<FileSystem.FileSystem | Path.Path>()), Effect.orDie),
+      resolveBundledCli().pipe(Effect.provide(yield* Effect.context<FileSystem.FileSystem | Path.Path>()), Effect.orDie),
     )
 
     const install = Effect.gen(function* () {
@@ -55,41 +55,17 @@ export const layer = Layer.effect(
   }),
 )
 
-const make = Effect.fn("DesktopCli.resolve")(function* () {
-  const development = !app.isPackaged && process.env.OPENCODE_DESKTOP_CLI_DEV
-  const version = process.env.OPENCODE_VERSION ?? "local"
-
-  const cli = development
-    ? {
-        version,
-        // Bun's transpiler cache key includes the define table, and the dev version changes on every
-        // run. Reading it from the inherited environment keeps the define fixed and the cache warm.
-        command: [
-          "bun",
-          "run",
-          "--cwd",
-          development,
-          "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION",
-          "src/index.ts",
-        ],
-        binary: undefined,
-      }
-    : yield* resolveBundledCli(!app.isPackaged && process.env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1")
-
-  return cli satisfies Resolved
-})
-
-const resolveBundledCli = Effect.fn("DesktopCli.resolveBundled")(function* (isolated: boolean) {
+const resolveBundledCli = Effect.fn("DesktopCli.resolveBundled")(function* () {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
   const bundled = app.isPackaged
     ? path.join(process.resourcesPath, executableName())
-    : path.join(paths.developmentResourcesRoot, isolated ? developmentExecutableName() : executableName())
+    : path.join(paths.developmentResourcesRoot, executableName())
 
   yield* Effect.logInfo("v2 CLI executable resolved", { bundled, packaged: app.isPackaged })
   const version = yield* bundledVersion(bundled)
-  const binary = app.isPackaged || isolated ? yield* installCli(bundled, version) : bundled
+  const binary = app.isPackaged ? yield* installCli(bundled, version) : bundled
 
   return { version, binary, command: [binary] }
 })
@@ -228,8 +204,4 @@ const runInstaller = Effect.fn("DesktopCli.installForUser")(function* (binary: s
 
 function executableName() {
   return process.platform === "win32" ? "opencode-cli.exe" : "opencode-cli"
-}
-
-function developmentExecutableName() {
-  return process.platform === "win32" ? "opencode-cli-dev.exe" : "opencode-cli-dev"
 }

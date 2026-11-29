@@ -3,6 +3,7 @@ import path from "node:path"
 import { app } from "electron"
 import type { Endpoint } from "@opencode/client/service"
 import { CHANNEL } from "../constants"
+import { assertStudioServiceRegistration } from "../studio/profile"
 
 // The main thread idles between showing the first window and evaluating the main bundle, waiting
 // for the renderer's asset requests. That slot is long enough to find out whether a compatible
@@ -11,12 +12,15 @@ import { CHANNEL } from "../constants"
 // which set the environment the CLI expects.
 let probe: Promise<Endpoint | undefined> | undefined
 
-export function startSidecarProbe() {
+export function startSidecarProbe(file: string) {
   if (!app.isPackaged) return
   const version = CHANNEL === "beta" ? undefined : bundledVersion()
 
   if (version === "") return
-  probe = import("@opencode/client/service").then(({ Service }) => Service.discover({ version })).catch(() => undefined)
+  probe = import("@opencode/client/service").then(({ Service }) => {
+    assertStudioServiceRegistration(file)
+    return Service.discover({ file, version })
+  }).catch(() => undefined)
 }
 
 /** The probe's result, once: a later connect must not adopt a service that may have exited since boot. */

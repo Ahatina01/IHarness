@@ -1,5 +1,6 @@
 param(
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$Studio
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,7 @@ if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?:^| v)2\.4\.2$') {
 
 $engine = $null
 $window = $null
+$studioEngine = $null
 try {
     $engine = Start-Process -FilePath $cli -ArgumentList 'serve', '--service', '--hostname', '127.0.0.1', '--port', '0' `
         -WorkingDirectory $profile -WindowStyle Hidden -PassThru `
@@ -71,7 +73,7 @@ try {
     }
     Write-Output "OpenCode $($health.version) answered its authenticated API in $profile."
 
-    if ($Desktop) {
+    if ($Desktop -or $Studio) {
         $electron = Join-Path $studioRuntime 'electron-44.9.1/electron.exe'
         if (-not (Test-Path -LiteralPath $electron -PathType Leaf)) {
             Push-Location -LiteralPath $desktopPackage
@@ -86,11 +88,14 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $desktopPackage 'out/main/index.js') -PathType Leaf)) {
             throw 'Build the upstream Desktop before running its startup test.'
         }
-        $env:OPENCODE_DESKTOP_TEST_ROOT = $profile
+        $desktopProfile = if ($Studio) { Join-Path $profile 'studio' } else { $profile }
+        New-Item -ItemType Directory -Path (Join-Path $desktopProfile 'desktop') -Force | Out-Null
+        $env:OPENCODE_DESKTOP_TEST_ROOT = $desktopProfile
         $env:OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION = '1'
+        $env:OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT = '0'
         $env:OPENCODE_DESKTOP_REUSE_SERVER = '1'
         $env:OPENCODE_DESKTOP_REUSE_SERVICE_FILE = $serviceFile
-        Set-Content -LiteralPath (Join-Path $profile 'desktop/opencode.settings') -Value '{"firstLaunchOnboardingComplete":true}'
+        Set-Content -LiteralPath (Join-Path $desktopProfile 'desktop/opencode.settings') -Value '{"firstLaunchOnboardingComplete":true}'
 
         $window = Start-Process -FilePath $electron -ArgumentList '.' -WorkingDirectory $desktopPackage `
             -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $profile 'desktop.stdout.log') `
@@ -98,7 +103,7 @@ try {
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         $ready = $false
         while (-not $window.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-            $lines = @(Get-ChildItem -LiteralPath (Join-Path $profile 'desktop') -Filter main.log -Recurse |
+            $lines = @(Get-ChildItem -LiteralPath (Join-Path $desktopProfile 'desktop') -Filter main.log -Recurse |
                 ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 180 })
             if (($lines -match 'main window visible') -and ($lines -match 'v2 CLI background service ready')) {
                 $ready = $true
@@ -108,9 +113,65 @@ try {
         }
         if (-not $ready -or $window.HasExited) { throw "Desktop did not become ready. Logs are under $profile." }
         Write-Output 'The Electron window and its connection to the local service reached ready state.'
+
+        if ($Studio) {
+            $studioFile = Join-Path $desktopProfile 'state/opencode/service.json'
+            $studioRegistration = Get-Content -LiteralPath $studioFile -Raw | ConvertFrom-Json
+            $studioEndpoint = [uri]$studioRegistration.url
+            if ($studioRegistration.pid -eq $engine.Id -or $studioEndpoint.Host -ne '127.0.0.1' -or
+                $studioEndpoint.Port -eq $endpoint.Port -or -not $studioRegistration.password) {
+                throw 'Studio did not start its own authenticated loopback service.'
+            }
+            $candidate = Get-Process -Id $studioRegistration.pid
+            if ($candidate.Path -ne (Join-Path $desktopPackage 'resources/opencode-cli.exe')) {
+                throw 'Studio did not start the bundled OpenCode executable.'
+            }
+            $studioEngine = $candidate
+            if (-not (Test-Path -LiteralPath (Join-Path $desktopProfile 'data/opencode/opencode.db') -PathType Leaf)) {
+                throw 'Studio did not create its own database.'
+            }
+            $debugLog = Get-Content -LiteralPath (Join-Path $profile 'desktop.stderr.log') -Raw
+            if ($debugLog -notmatch 'DevTools listening on ws://127\.0\.0\.1:(\d+)/') {
+                throw 'The isolated test window did not report a loopback DevTools port.'
+            }
+            $debugPort = $Matches[1]
+            node --input-type=module -e '
+                const port = process.argv[1];
+                const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+                const pages = await response.json();
+                const page = pages.find(target => target.type === "page" && target.url.startsWith("oc://renderer/"));
+                if (!page) throw new Error("Studio renderer was not ready");
+                const target = new URL(page.webSocketDebuggerUrl);
+                if (target.hostname !== "127.0.0.1" || target.port !== port) throw new Error("Unexpected DevTools endpoint");
+                const socket = new WebSocket(target);
+                await new Promise((resolve, reject) => {
+                    let sent = false;
+                    const timer = setTimeout(() => { socket.close(); reject(new Error("Studio close timed out")); }, 5000);
+                    socket.addEventListener("open", () => {
+                        socket.send(JSON.stringify({id: 1, method: "Page.close"}));
+                        sent = true;
+                    });
+                    const closed = () => {
+                        clearTimeout(timer);
+                        if (sent) resolve();
+                        else reject(new Error("Could not send the Studio close request"));
+                    };
+                    socket.addEventListener("close", closed);
+                    socket.addEventListener("error", closed);
+                });
+            ' $debugPort
+            if ($LASTEXITCODE -ne 0) { throw 'Could not close the Studio renderer normally.' }
+            if (-not $window.WaitForExit(30000) -or -not $studioEngine.WaitForExit(10000)) {
+                throw 'Closing Studio did not stop its own background service.'
+            }
+            if ($engine.HasExited -or -not (Test-Path -LiteralPath $serviceFile -PathType Leaf)) {
+                throw 'Closing Studio affected the separate baseline OpenCode service.'
+            }
+            Write-Output 'Studio used a separate configuration, database, port, and process. Closing it left the other engine running.'
+        }
     }
 } finally {
-    foreach ($process in @($window, $engine)) {
+    foreach ($process in @($window, $studioEngine, $engine)) {
         if ($null -ne $process -and -not $process.HasExited) {
             $process.Kill($true)
             $process.WaitForExit(5000) | Out-Null

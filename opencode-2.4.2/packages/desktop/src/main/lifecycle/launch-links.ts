@@ -1,14 +1,18 @@
 import { app } from "electron"
 import type { Event } from "electron"
+import { STUDIO_SCHEME } from "../studio/profile"
 
-// The `opencode://` links the app was started with, held until the deep-link router takes them. Windows and Linux
+// The Studio links the app was started with, held until the deep-link router takes them. Windows and Linux
 // pass a link on the command line; macOS sends `open-url` while the app finishes launching, before the router's own
 // listener exists.
 const pending: string[] = []
 
 const early = (event: Event, url: string) => {
-  event.preventDefault()
-  pending.push(url)
+  const [accepted] = deepLinkArguments([url])
+  if (accepted) {
+    event.preventDefault()
+    pending.push(accepted)
+  }
 }
 
 export function captureLaunchLinks() {
@@ -24,5 +28,6 @@ export function takeLaunchLinks() {
 }
 
 export function deepLinkArguments(argv: readonly string[]) {
-  return argv.filter((arg) => arg.startsWith("opencode://"))
+  const prefix = `${STUDIO_SCHEME}://`
+  return argv.filter((arg) => arg.startsWith(prefix)).map((arg) => `opencode://${arg.slice(prefix.length)}`)
 }

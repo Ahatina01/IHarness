@@ -18,9 +18,7 @@ export async function preloadStoredLocale(platform: Platform) {
   )
 
   const cached = localStorage.getItem(cacheKey)
-  const locale = storedLocale(cached ?? (await fresh))
-
-  if (!locale) return
+  const locale = storedLocale(cached ?? (await fresh)) ?? "ru"
 
   if (locale !== "en") await loadLocaleDict(locale)
 

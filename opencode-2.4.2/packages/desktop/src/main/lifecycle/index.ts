@@ -2,6 +2,7 @@ export * as ApplicationLifecycle from "./index"
 
 import { app, BrowserWindow } from "electron"
 import type { Event } from "electron"
+import path from "node:path"
 import { Context, Effect, Layer } from "effect"
 import { DeepLinks } from "../deep-links"
 import { jumpList, jumpTask } from "../native/jump-list"
@@ -24,6 +25,7 @@ import {
 } from "./machine"
 import { initializeFirstLaunchOnboarding } from "./onboarding"
 import { Shutdown } from "./shutdown"
+import { assertStudioServiceRegistration } from "../studio/profile"
 
 export interface Interface {
   readonly relaunch: () => void
@@ -45,6 +47,18 @@ const runtime = Layer.effect(
   Service,
   Effect.gen(function* () {
     const shutdown = yield* Shutdown.Service
+    const studioState = process.env.XDG_STATE_HOME
+    if (!studioState) return yield* Effect.die(new Error("Studio state directory is not configured."))
+    const studioService = path.join(studioState, "opencode", "service.json")
+    const unregisterService = yield* shutdown.add({
+      stop: Effect.tryPromise(async () => {
+        assertStudioServiceRegistration(studioService)
+        const { Service } = await import("@opencode/client/service")
+        await Service.stop({ file: studioService })
+      }).pipe(Effect.catch((error) => Effect.logWarning("Studio could not stop its local service", { error }))),
+      resume: Effect.void,
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(unregisterService))
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
@@ -147,9 +161,10 @@ const runtime = Layer.effect(
     }
 
     const openUrl = (event: Event, url: string) => {
+      const urls = deepLinkArguments([url])
+      if (urls.length === 0) return
       event.preventDefault()
-      runFork(Effect.logInfo("deep link received via open-url", { url }))
-      deepLinks.receive([url])
+      deepLinks.receive(urls)
     }
 
     const beforeQuit = (event: Event) => {

@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { enableCompileCache } from "node:module"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { app } from "electron"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
-import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
+import { APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
+import { resolveStudioProfile } from "../studio/profile"
 
 const testOnboarding = process.env.OPENCODE_TEST_ONBOARDING === "1"
 
@@ -50,25 +51,31 @@ export function configureApplication() {
   if (debugBuild(build) && memoryLogInterval(process.env.OPENCODE_DESKTOP_MEMORY_LOG) !== undefined)
     app.commandLine.appendSwitch("enable-precise-memory-info")
 
-  const testRoot = createTestRoot()
-  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined
-  app.setPath(
-    "userData",
-    customUserData ?? (testRoot ? path.join(testRoot, "desktop") : path.join(app.getPath("appData"), APP_ID)),
+  const executableDirectory = path.dirname(process.execPath)
+  const portable = app.isPackaged && existsSync(path.join(executableDirectory, ".studio-portable"))
+  const testRoot = app.isPackaged ? undefined : createTestRoot()
+  const profile = resolveStudioProfile(
+    process.env.LOCALAPPDATA || app.getPath("appData"),
+    portable ? executableDirectory : undefined,
+    testRoot ? path.resolve(testRoot) : undefined,
   )
-
-  if (customUserData) {
-    app.setPath("sessionData", path.join(customUserData, "session"))
+  for (const directory of [profile.desktop, profile.session, profile.environment.OPENCODE_TEST_HOME, profile.environment.TEMP]) {
+    mkdirSync(directory, { recursive: true })
   }
-
-  if (testRoot) {
-    app.setPath("sessionData", path.join(testRoot, "session"))
-
-    if (testOnboarding) app.setPath("documents", path.join(testRoot, "documents"))
+  delete process.env.OPENCODE_CONFIG
+  delete process.env.OPENCODE_CONFIG_CONTENT
+  Object.assign(process.env, profile.environment)
+  app.setPath("userData", profile.desktop)
+  app.setPath("sessionData", profile.session)
+  app.setPath("temp", profile.environment.TEMP)
+  if (testRoot && testOnboarding) {
+    app.setPath("documents", path.join(testRoot, "documents"))
+    process.env.OPENCODE_DB = ":memory:"
   }
 
   // V8 bytecode for the main bundle survives between launches, like the renderer's code cache.
   enableCompileCache(path.join(app.getPath("userData"), "compile-cache"))
+  return profile
 }
 
 export function acquireApplicationLock() {
