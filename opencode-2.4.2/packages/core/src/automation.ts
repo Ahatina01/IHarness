@@ -65,6 +65,7 @@ import { SessionSchema } from "./session/schema.js"
 import { SessionInboxTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
+import { studioEnabled } from "./studio.js"
 
 export { Action, ActionInput, CreateInput, ID, Info, Outcome, Request, Status, Target, Trigger }
 
@@ -455,6 +456,7 @@ const layer = Layer.effect(
       now: number,
       event?: AutomationEvent.Message,
     ) {
+      if (studioEnabled()) return yield* pauseWith(row, now, "Studio requires an isolated, manually approved command.")
       const run = row.run_count + 1
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
       if (!owner) return yield* pauseWith(row, now, "The session that authorized this command no longer exists")

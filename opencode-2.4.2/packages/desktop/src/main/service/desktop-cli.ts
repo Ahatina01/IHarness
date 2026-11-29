@@ -65,7 +65,7 @@ const resolveBundledCli = Effect.fn("DesktopCli.resolveBundled")(function* () {
 
   yield* Effect.logInfo("v2 CLI executable resolved", { bundled, packaged: app.isPackaged })
   const version = yield* bundledVersion(bundled)
-  const binary = app.isPackaged ? yield* installCli(bundled, version) : bundled
+  const binary = app.isPackaged && process.platform !== "win32" ? yield* installCli(bundled, version) : bundled
 
   return { version, binary, command: [binary] }
 })

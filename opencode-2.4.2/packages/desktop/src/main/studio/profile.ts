@@ -4,6 +4,7 @@ import path from "node:path"
 export const STUDIO_NAME = "OpenCode Studio"
 export const STUDIO_APP_ID = "local.opencodestudio.desktop"
 export const STUDIO_SCHEME = "opencode-studio"
+export const STUDIO_PORTABLE_MARKER = ".studio-portable"
 
 export function resolveStudioProfile(localAppData: string, portableDirectory?: string, testDirectory?: string) {
   const root = testDirectory ??

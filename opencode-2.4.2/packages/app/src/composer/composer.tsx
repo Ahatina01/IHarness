@@ -73,6 +73,7 @@ export function Composer(props: {
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
         modelControl={
+          <>
           <ComposerModelControl
             loading={props.model.model.loading}
             preview={!!props.model.model.preview}
@@ -84,6 +85,16 @@ export function Composer(props: {
             onClose={props.model.restoreFocus}
             onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
           />
+          <Show when={document.documentElement.dataset.studio === "true"}>
+            <button
+              type="button"
+              class="studio-usage-button"
+              onClick={() => command.trigger("usage.view")}
+            >
+              {language.t("usage.go.button")}
+            </button>
+          </Show>
+          </>
         }
       />
     </div>

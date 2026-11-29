@@ -18,6 +18,7 @@ export function SessionPermissionDock(props: {
   const language = useLanguage()
 
   const toolDescription = () => {
+    if (props.request.metadata?.studioSandbox === true) return language.t("studio.permission.sandbox")
     const key = `settings.permissions.tool.${props.request.action}.description`
     // SAFETY: an action without a curated description returns the key itself, which the check below detects.
     const value = language.t(key as Parameters<typeof language.t>[0])
@@ -33,6 +34,10 @@ export function SessionPermissionDock(props: {
       onSome: (value) =>
         Object.entries(value).map(([key, item]) => `${key}: ${isString(item) ? item : JSON.stringify(item)}`),
     })
+  const diff = () => {
+    const value = props.request.metadata?.diff
+    return isString(value) ? value : undefined
+  }
 
   return (
     <DockPrompt
@@ -52,14 +57,16 @@ export function SessionPermissionDock(props: {
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
             </Button>
-            <Button
-              variant="neutral"
-              size="normal"
-              onClick={() => props.onDecide("always")}
-              disabled={props.responding}
-            >
-              {language.t("ui.permission.allowAlways")}
-            </Button>
+            <Show when={props.request.metadata?.studioManual !== true}>
+              <Button
+                variant="neutral"
+                size="normal"
+                onClick={() => props.onDecide("always")}
+                disabled={props.responding}
+              >
+                {language.t("ui.permission.allowAlways")}
+              </Button>
+            </Show>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}
             </Button>
@@ -102,6 +109,16 @@ export function SessionPermissionDock(props: {
             </For>
           </div>
         </div>
+      </Show>
+      <Show when={diff()}>
+        {(text) => (
+          <div data-slot="permission-row">
+            <span data-slot="permission-spacer" aria-hidden="true" />
+            <pre dir="ltr" class="max-h-64 min-w-0 overflow-auto rounded-md bg-surface-base p-3 text-xs" tabindex="0">
+              <code>{text()}</code>
+            </pre>
+          </div>
+        )}
       </Show>
     </DockPrompt>
   )

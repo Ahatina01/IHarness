@@ -146,8 +146,27 @@ try {
                 const socket = new WebSocket(target);
                 await new Promise((resolve, reject) => {
                     let sent = false;
-                    const timer = setTimeout(() => { socket.close(); reject(new Error("Studio close timed out")); }, 5000);
-                    socket.addEventListener("open", () => {
+                    const timer = setTimeout(() => { socket.close(); reject(new Error("Studio renderer verification timed out")); }, 15000);
+                    const inspect = () => socket.send(JSON.stringify({
+                        id: 2,
+                        method: "Runtime.evaluate",
+                        params: {
+                            expression: `[document.documentElement.dataset.studio, document.documentElement.lang,
+                                !!document.querySelector("[data-slot=titlebar-v2]"),
+                                Boolean(document.body.innerText.match(/[А-Яа-яЁё]/u))]`,
+                            returnByValue: true,
+                        },
+                    }));
+                    socket.addEventListener("open", inspect);
+                    socket.addEventListener("message", (message) => {
+                        const packet = JSON.parse(message.data);
+                        if (packet.id !== 2) return;
+                        const [studio, locale, titlebar, russian] = packet.result?.result?.value ?? [];
+                        if (studio !== "true" || !locale.startsWith("ru") || !titlebar || !russian) {
+                            if (socket.readyState === WebSocket.OPEN) setTimeout(inspect, 200);
+                            return;
+                        }
+                        console.log("Studio renderer loaded the Russian interface.");
                         socket.send(JSON.stringify({id: 1, method: "Page.close"}));
                         sent = true;
                     });

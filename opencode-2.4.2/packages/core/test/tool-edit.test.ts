@@ -885,4 +885,41 @@ describe("EditTool", () => {
       )
     }),
   )
+
+  it.live("Studio leaves an external edit intact when the reviewed contents changed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = process.env.OPENCODE_STUDIO
+            process.env.OPENCODE_STUDIO = "1"
+            return previous
+          }),
+          (previous) => Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_STUDIO
+            else process.env.OPENCODE_STUDIO = previous
+          }),
+        )
+        yield* withTempDir((tmp) => {
+          const edit = makeEditFixture()
+          const target = path.join(tmp.path, "reviewed.txt")
+          edit.afterRead = () => (edit.reads === 1 ? Effect.promise(() => fs.writeFile(target, "newer\n")) : Effect.void)
+          return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
+            Effect.andThen(
+              withTool(tmp.path, edit, (registry) =>
+                executeTool(registry, call({ path: "reviewed.txt", oldString: "before", newString: "after" })),
+              ),
+            ),
+            Effect.andThen((result) =>
+              Effect.gen(function* () {
+                expect(result).toMatchObject({ status: "error" })
+                expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("newer\n")
+                expect(edit.writes).toEqual([])
+              }),
+            ),
+          )
+        })
+      }),
+    ),
+  )
 })

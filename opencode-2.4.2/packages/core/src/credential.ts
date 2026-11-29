@@ -11,6 +11,9 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { CredentialTable } from "./credential/sql.js"
 import { ErrorSummary } from "./util/error-summary.js"
+import { studioEnabled } from "./studio.js"
+import { openStudioDpapi } from "./studio-dpapi.js"
+import type { StoredCredential } from "./credential/sql.js"
 
 export const ID = Credential.ID
 export type ID = Credential.ID
@@ -89,16 +92,24 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
+    const studioVault = studioEnabled() ? yield* Effect.promise(openStudioDpapi) : undefined
+    const seal = (value: Value): StoredCredential =>
+      studioVault ? { type: "studio-dpapi", data: studioVault.protect(JSON.stringify(value)) } : value
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
       if (!row.integration_id) return
+      if (row.value.type === "studio-dpapi" && !studioVault) return
+      if (studioVault && row.value.type !== "studio-dpapi") return
+      const value = row.value.type === "studio-dpapi" && studioVault
+        ? JSON.parse(studioVault.unprotect(row.value.data))
+        : row.value
       return new Info({
         id: row.id,
         integrationID: row.integration_id,
         label: row.label,
-        value: decode(row.value),
+        value: decode(value),
       })
     }
     const storedRows = (rows: ReadonlyArray<typeof CredentialTable.$inferSelect>) =>
@@ -195,6 +206,7 @@ const layer = Layer.effect(
           label: input.label ?? "default",
           value: input.value,
         })
+        const encrypted = seal(credential.value)
         const activated = yield* db
           .transaction((tx) =>
             Effect.gen(function* () {
@@ -210,7 +222,7 @@ const layer = Layer.effect(
                   id: credential.id,
                   integration_id: credential.integrationID,
                   label: credential.label,
-                  value: credential.value,
+                  value: encrypted,
                   active: activate,
                 })
                 .run()
@@ -275,7 +287,7 @@ const layer = Layer.effect(
         if (updates.label === credential.label && updates.value === undefined) return
         const updated = yield* db
           .update(CredentialTable)
-          .set({ label: updates.label, value: updates.value })
+          .set({ label: updates.label, value: updates.value === undefined ? undefined : seal(updates.value) })
           .where(eq(CredentialTable.id, id))
           .returning({ id: CredentialTable.id })
           .get()

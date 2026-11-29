@@ -47,3 +47,43 @@
 .settings-extension-link {
   cursor: pointer;
 }
+
+[data-studio] [data-slot="titlebar-v2"] {
+  border-bottom: 1px solid var(--v2-border-border-base);
+}
+
+[data-studio] [data-slot="composer-morph"] {
+  border-radius: 20px;
+  box-shadow: 0 8px 24px color-mix(in srgb, black 7%, transparent);
+}
+
+[data-studio] .studio-usage-button {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: 999px;
+  margin-inline: 4px;
+  padding-inline: 10px;
+  min-height: 26px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--v2-text-text-muted);
+  background: transparent;
+  white-space: nowrap;
+}
+
+[data-studio] .studio-usage-button:hover {
+  color: var(--v2-text-text-base);
+  background: var(--v2-background-bg-layer-03);
+}
+
+[data-studio] .studio-usage-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-studio] .studio-usage-button {
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+}

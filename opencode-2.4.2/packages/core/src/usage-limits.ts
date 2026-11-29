@@ -11,6 +11,8 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
+import { studioEnabled } from "./studio.js"
+import { readStudioGoUsage } from "./studio-go.js"
 
 export const Info = UsageLimits.Info
 export type Info = UsageLimits.Info
@@ -33,13 +35,34 @@ export const layer = Layer.effect(
     const http = yield* HttpClient.HttpClient
 
     const get = Effect.fn("UsageLimits.get")(function* () {
-      const connection = yield* integrations.connection.active(Integration.ID.make("opencode"))
+      const studio = studioEnabled()
+      const preferred = studio ? yield* integrations.connection.active(Integration.ID.make("opencode-go")) : undefined
+      const connection = preferred ?? (yield* integrations.connection.active(Integration.ID.make("opencode")))
       if (!connection) return undefined
       const credential = yield* integrations.connection
         .resolve(connection)
         .pipe(Effect.mapError((error) => new UnavailableError({ message: error.message })))
       if (!credential || credential.type === "external") return undefined
       const workspaceID = credential.metadata?.orgID
+      if (studio && credential.type === "key") {
+        const go = yield* Effect.tryPromise({
+          try: (signal) => readStudioGoUsage(credential.key, fetch, signal),
+          catch: (cause) => new UnavailableError({
+            message: cause instanceof Error && /^OpenCode Go usage API returned HTTP \d{3}\.$/.test(cause.message)
+              ? cause.message
+              : "OpenCode Go usage figures are unavailable.",
+          }),
+        })
+        return {
+          workspace: {
+            id: typeof workspaceID === "string" ? workspaceID : "",
+            ...(typeof credential.metadata?.orgName === "string" ? { name: credential.metadata.orgName } : {}),
+            usageURL: "https://opencode.ai/console/go",
+          },
+          go,
+          budgets: [],
+        }
+      }
       if (typeof workspaceID !== "string") return undefined
       const server = ConsoleAccess.server(credential)
       const [budgets, go] = yield* Effect.all(

@@ -7,7 +7,7 @@ import { app } from "electron"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
 import { APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
-import { resolveStudioProfile } from "../studio/profile"
+import { resolveStudioProfile, STUDIO_PORTABLE_MARKER } from "../studio/profile"
 
 const testOnboarding = process.env.OPENCODE_TEST_ONBOARDING === "1"
 
@@ -52,7 +52,7 @@ export function configureApplication() {
     app.commandLine.appendSwitch("enable-precise-memory-info")
 
   const executableDirectory = path.dirname(process.execPath)
-  const portable = app.isPackaged && existsSync(path.join(executableDirectory, ".studio-portable"))
+  const portable = app.isPackaged && existsSync(path.join(executableDirectory, STUDIO_PORTABLE_MARKER))
   const testRoot = app.isPackaged ? undefined : createTestRoot()
   const profile = resolveStudioProfile(
     process.env.LOCALAPPDATA || app.getPath("appData"),
@@ -64,6 +64,10 @@ export function configureApplication() {
   }
   delete process.env.OPENCODE_CONFIG
   delete process.env.OPENCODE_CONFIG_CONTENT
+  const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources")
+  const runner = path.join(resources, "studio-sandbox.exe")
+  delete process.env.OPENCODE_STUDIO_RUNNER
+  if (process.platform === "win32" && existsSync(runner)) process.env.OPENCODE_STUDIO_RUNNER = runner
   Object.assign(process.env, profile.environment)
   app.setPath("userData", profile.desktop)
   app.setPath("sessionData", profile.session)

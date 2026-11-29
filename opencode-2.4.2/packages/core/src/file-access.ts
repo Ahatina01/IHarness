@@ -15,6 +15,7 @@ import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
 import type { SessionErrors } from "./session/error.js"
 import type { Tool } from "./tool.js"
+import { studioEnabled, studioFilePath } from "./studio.js"
 
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
@@ -201,6 +202,20 @@ const layer = Layer.effect(
       const enabled = yield* flags.enabled("machines")
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
+      if (studioEnabled()) {
+        if (located.environment.id !== Environment.localID || environment.id !== Environment.localID) {
+          return yield* new Environment.Failed({ path: input.path, cause: "Studio requires a local workspace." })
+        }
+        const resolved = yield* Effect.tryPromise({
+          try: () => studioFilePath(location.directory, located.absolute),
+          catch: (cause) => new Environment.Failed({ path: input.path, cause }),
+        })
+        return {
+          absolute: AbsolutePath.make(resolved),
+          resource: slash(path.relative(location.directory, located.absolute) || "."),
+          environment,
+        } satisfies Target
+      }
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.
       if (located.environment.id !== environment.id) {
         const rules = workingDirectory.environment.path ?? path

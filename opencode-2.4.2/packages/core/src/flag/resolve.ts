@@ -3,6 +3,7 @@ export * as FlagResolve from "./resolve.js"
 import { Context, Record } from "effect"
 import { ConfigFlag } from "@opencode/schema/config/flag"
 import type { Document, Entry } from "@opencode/schema/config"
+import { studioEnabled } from "../studio.js"
 
 export interface State {
   readonly enabled: boolean
@@ -51,6 +52,7 @@ export function resolve(input: {
       (entry): entry is Document => entry.type === "document" && entry.info.experimental?.all_flags !== undefined,
     )?.info.experimental?.all_flags === true
   return Record.map(ConfigFlag.registry, (_, key): State => {
+    if (studioEnabled() && key === "full_codemode") return { enabled: false, source: "default" }
     if (ConfigFlag.localOnly.has(key) && !onByDefault(input.channel)) return { enabled: false, source: "default" }
     const optInOnly = ConfigFlag.optInOnly.has(key)
     const override = env.get(key) ?? (all && !optInOnly ? true : undefined)

@@ -18,6 +18,7 @@ import { Permission } from "../../permission.js"
 import DESCRIPTION from "../patch.txt"
 import GRAMMAR from "../patch-grammar.txt"
 import { fileDiff } from "./file-diff.js"
+import { studioEnabled } from "../../studio.js"
 
 export const name = "patch"
 
@@ -104,8 +105,18 @@ export const Plugin = {
               }
               const prepared: Prepared[] = []
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
+              const studio = studioEnabled()
+              const reviewed = new Map<
+                string, { target: FileAccess.Target; current: { text: string; bom: boolean } | undefined }
+              >()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
+                if (studio && !reviewed.has(FileAccess.key(target))) {
+                  const current = yield* FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
+                    Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+                  )
+                  reviewed.set(FileAccess.key(target), { target, current })
+                }
                 if (!target.externalDirectory) return target
                 yield* access.authorizeExternal([target], context, {
                   filepath: target.absolute,
@@ -118,6 +129,8 @@ export const Plugin = {
                   const target = yield* resolveTarget(hunk.path)
                   const file = FileAccess.key(target)
                   if (hunk.type === "add") {
+                    if (studio && (updates.has(file) ? updates.get(file)?.content !== null : reviewed.get(file)?.current))
+                      return yield* new ToolFailure({ message: `Add would overwrite ${target.resource}. Use an update.` })
                     prepared.push({
                       ...hunk,
                       target,
@@ -179,6 +192,8 @@ export const Plugin = {
                   })
                   const move = hunk.movePath ? yield* resolveTarget(hunk.movePath) : undefined
                   const moveTarget = move && FileAccess.key(move) !== file ? move : undefined
+                  if (studio && moveTarget && reviewed.get(FileAccess.key(moveTarget))?.current)
+                    return yield* new ToolFailure({ message: `Move would overwrite ${moveTarget.resource}.` })
                   const next = Patch.joinBom(update.content, update.bom)
                   prepared.push({
                     ...hunk,
@@ -198,6 +213,9 @@ export const Plugin = {
               }
 
               const patchFiles = prepared.map((change) => patchFile(change))
+              const diff = patchFiles.map((file) => `${file.patch}\n`).join("")
+              if (studio && diff.length > 256 * 1024)
+                return yield* new ToolFailure({ message: "The diff is too large to review in Studio." })
               const targets = prepared.flatMap((change) => [
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
@@ -208,11 +226,20 @@ export const Plugin = {
                 save: [...new Set(targets.map(FileAccess.always))],
                 metadata: {
                   filepath: targets.map((target) => target.resource).join(", "),
-                  diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
+                  diff,
                   files: patchFiles,
                 },
                 ...Permission.invocation(context),
               })
+
+              for (const { target, current } of reviewed.values()) {
+                const resolved = yield* access.resolve({ path: target.absolute, kind: "file" })
+                const actual = yield* FileMutation.readEditableText(resolved.environment.files, resolved.absolute).pipe(
+                  Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+                )
+                if (resolved.absolute !== target.absolute || actual?.text !== current?.text || actual?.bom !== current?.bom)
+                  return yield* new ToolFailure({ message: `${target.resource} changed while waiting for approval.` })
+              }
 
               yield* Effect.forEach(
                 prepared,
@@ -272,7 +299,7 @@ export const Plugin = {
                     )
                     formatted.set(
                       FileAccess.key(target),
-                      (yield* formatter.file(target))
+                      !studio && (yield* formatter.file(target))
                         ? yield* FileMutation.syncTextBom(target.environment.files, target.absolute, current.bom).pipe(
                             Effect.mapError((error) => fail(`Failed to sync ${target.absolute}`, error)),
                           )

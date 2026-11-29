@@ -526,7 +526,9 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
         // The List layout always uses the sidebar, and the prototype has no Inbox, so both read as side tabs.
         tabLayout: createMemo((): TabLayout => {
-          const stored = store.appearance?.tabLayout ?? defaultSettings.appearance.tabLayout
+          const stored =
+            store.appearance?.tabLayout ??
+            (document.documentElement.dataset.studio === "true" ? "vertical" : defaultSettings.appearance.tabLayout)
           const prototype = sidebarOrganize() === "consolidated"
 
           if (prototype && (store.appearance?.navigation === "list" || stored === "inbox")) return "vertical"

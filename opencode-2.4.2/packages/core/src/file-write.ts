@@ -11,6 +11,7 @@ import { Formatter } from "./formatter.js"
 import { Permission } from "./permission.js"
 import type { SessionErrors } from "./session/error.js"
 import { fileDiff } from "./tool/plugin/file-diff.js"
+import { studioEnabled } from "./studio.js"
 
 export interface WriteInput {
   readonly path: string
@@ -33,11 +34,12 @@ export interface Interface {
     target: FileAccess.Target,
     context: FileAccess.Invocation,
     preview?: FileDiff.Info,
-  ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
+  ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
   /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
   readonly commit: (
     target: FileAccess.Target,
     content: string,
+    reviewed?: { readonly text: string; readonly bom: boolean },
   ) => Effect.Effect<Written, Environment.NotFound | Environment.WrongKind | Environment.Failed>
   /** Resolve, approve, write and format a whole file. */
   readonly write: (
@@ -59,6 +61,16 @@ const layer = Layer.effect(
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
 
+    const reviewedText = (target: FileAccess.Target) =>
+      studioEnabled()
+        ? FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
+            Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+            Effect.catchTag("FileMutation.InvalidUtf8Error", (cause) =>
+              Effect.fail(new Environment.Failed({ path: target.resource, cause })),
+            ),
+          )
+        : FileMutation.readOptionalText(target.environment.files, target.absolute)
+
     const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
       const target = yield* access.resolve({ path: file, kind: "file" })
       yield* access.authorizeExternal([target], context)
@@ -70,17 +82,30 @@ const layer = Layer.effect(
       context: FileAccess.Invocation,
       preview?: FileDiff.Info,
     ) {
+      if (studioEnabled() && preview && preview.patch.length > 256 * 1024)
+        return yield* new Environment.Failed({ path: target.resource, cause: "The diff is too large to review in Studio." })
       yield* permission.assert({
         action: "edit",
         resources: [target.resource],
         save: [FileAccess.always(target)],
-        metadata: preview ? { files: [preview] } : undefined,
+        metadata: preview ? { files: [preview], ...(studioEnabled() ? { diff: preview.patch } : {}) } : undefined,
         ...Permission.invocation(context),
       })
     })
 
-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
+    const commit = Effect.fn("FileWrite.commit")(function* (
+      target: FileAccess.Target,
+      content: string,
+      reviewed?: { readonly text: string; readonly bom: boolean },
+    ) {
+      if (studioEnabled()) {
+        const resolved = yield* access.resolve({ path: target.absolute, kind: "file" })
+        const current = yield* reviewedText(resolved)
+        if (resolved.absolute !== target.absolute || current?.text !== reviewed?.text || current?.bom !== reviewed?.bom)
+          return yield* new Environment.Failed({ path: target.resource, cause: "File changed while waiting for approval." })
+      }
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
+      if (studioEnabled()) return written
       if (!(yield* formatter.file(target))) return written
       return {
         ...written,
@@ -90,13 +115,13 @@ const layer = Layer.effect(
 
     const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation) {
       const resolved = yield* target(input.path, context)
-      const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
+      const current = yield* reviewedText(resolved)
       yield* authorize(
         resolved,
         context,
         fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
       )
-      return yield* commit(resolved, input.content)
+      return yield* commit(resolved, input.content, current)
     })
 
     return Service.of({ target, authorize, commit, write })

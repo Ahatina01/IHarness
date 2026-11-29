@@ -24,18 +24,25 @@ export type UsageDialogState =
     }
   | { readonly status: "ready"; readonly issued: number; readonly key: string; readonly info: UsageLimitsInfo }
   | { readonly status: "signed-out"; readonly issued: number; readonly key: string }
-  | { readonly status: "failed"; readonly issued: number; readonly key: string }
+  | {
+      readonly status: "failed"
+      readonly issued: number
+      readonly key: string
+      readonly info?: UsageLimitsInfo
+      readonly problem?: UsageProblem
+    }
   | { readonly status: "disposed" }
 
 export type UsageDialogEvent =
   /** The dialog moved to another location; `cached` is what the cache holds for it. */
   | { readonly type: "location.changed"; readonly key: string; readonly cached: UsageLimitsInfo | null | undefined }
   | { readonly type: "load.succeeded"; readonly attempt: number; readonly outcome: UsageLoadOutcome }
-  | { readonly type: "load.failed"; readonly attempt: number }
+  | { readonly type: "load.failed"; readonly attempt: number; readonly problem?: UsageProblem }
   | { readonly type: "load.timed-out"; readonly attempt: number }
   /** The shared cache changed, for example from a session's usage event. `undefined` means not known. */
   | { readonly type: "cache.synced"; readonly key: string; readonly limits: UsageLimitsInfo | null | undefined }
   | { readonly type: "retry" }
+  | { readonly type: "refresh" }
   | { readonly type: "disposed" }
 
 export type UsageDialogEffect =
@@ -48,9 +55,11 @@ export type UsageDialogTransition = { readonly state: UsageDialogState; readonly
 
 export type UsageDialogView =
   | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly info: UsageLimitsInfo; readonly refreshing: boolean }
+  | { readonly status: "ready"; readonly info: UsageLimitsInfo; readonly refreshing: boolean; readonly stale?: true }
   | { readonly status: "signed-out" }
-  | { readonly status: "failed" }
+  | { readonly status: "failed"; readonly problem?: UsageProblem }
+
+export type UsageProblem = "unauthorized" | "noAccess" | "busy"
 
 const NONE: readonly UsageDialogEffect[] = []
 
@@ -86,7 +95,13 @@ export function transitionUsageDialog(state: UsageDialogState, event: UsageDialo
   if (event.type === "retry") {
     if (state.status !== "failed") return { state, effects: NONE }
 
-    return load({ issued: state.issued, key: state.key, cached: undefined })
+    return load({ issued: state.issued, key: state.key, cached: state.info })
+  }
+
+  if (event.type === "refresh") {
+    if (state.status !== "ready" && state.status !== "failed" && state.status !== "signed-out")
+      return { state, effects: NONE }
+    return load({ issued: state.issued, key: state.key, cached: "info" in state ? state.info : undefined })
   }
 
   if (event.type === "cache.synced") return synced(state, event)
@@ -96,8 +111,15 @@ export function transitionUsageDialog(state: UsageDialogState, event: UsageDialo
   if (event.attempt !== state.attempt) return { state, effects: NONE }
   const stop: readonly UsageDialogEffect[] = [{ type: "timer.stop" }]
 
-  if (event.type !== "load.succeeded")
-    return { state: { status: "failed", issued: state.issued, key: state.key }, effects: stop }
+  if (event.type !== "load.succeeded") {
+    const problem = event.type === "load.failed" ? event.problem : undefined
+    const info =
+      state.status === "refreshing" && state.info.workspace.usageURL === "https://opencode.ai/console/go" &&
+      problem !== "unauthorized" && problem !== "noAccess"
+        ? state.info
+        : undefined
+    return { state: { status: "failed", issued: state.issued, key: state.key, info, problem }, effects: stop }
+  }
 
   if (event.outcome.kind === "signed-out")
     return { state: { status: "signed-out", issued: state.issued, key: state.key }, effects: stop }
@@ -110,7 +132,11 @@ export function selectUsageDialogView(state: UsageDialogState): UsageDialogView 
 
   if (state.status === "ready") return { status: "ready", info: state.info, refreshing: false }
 
-  if (state.status === "signed-out" || state.status === "failed") return { status: state.status }
+  if (state.status === "failed" && state.info)
+    return { status: "ready", info: state.info, refreshing: false, stale: true }
+
+  if (state.status === "signed-out") return { status: "signed-out" }
+  if (state.status === "failed") return { status: "failed", ...(state.problem ? { problem: state.problem } : {}) }
 
   return { status: "loading" }
 }
@@ -144,7 +170,7 @@ function synced(
   if (event.key !== state.key || event.limits === undefined) return { state, effects: NONE }
   const limits = event.limits
 
-  if (state.status === "ready" && limits === null)
+  if ((state.status === "ready" || state.status === "failed") && limits === null)
     return { state: { status: "signed-out", issued: state.issued, key: state.key }, effects: NONE }
 
   if (limits === null) return { state, effects: NONE }
@@ -152,7 +178,7 @@ function synced(
   if ((state.status === "refreshing" || state.status === "ready") && limits !== state.info)
     return { state: { ...state, info: limits }, effects: NONE }
 
-  if (state.status === "signed-out")
+  if (state.status === "signed-out" || state.status === "failed")
     return { state: { status: "ready", issued: state.issued, key: state.key, info: limits }, effects: NONE }
 
   return { state, effects: NONE }

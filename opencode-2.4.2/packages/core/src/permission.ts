@@ -13,6 +13,7 @@ import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { studioEnabled, studioPermission } from "./studio.js"
 
 export * as Policy from "./permission/policy.js"
 const PermissionEffect = Permission.Effect
@@ -35,6 +36,8 @@ export type Reply = typeof Reply.Type
 export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly id?: ID
   readonly agent?: Agent.ID
+  /** Only the built-in Studio runner sets this after selecting the AppContainer executor. */
+  readonly studioIsolated?: true
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -221,6 +224,15 @@ const layer = Layer.effect(
         effect,
       })
       const unattended = yield* Unattended
+      if (studioEnabled() && ["edit", "shell", "external_directory"].includes(input.action)) {
+        const isolated = input.studioIsolated === true
+        const effect = studioPermission(input.action, event.effect, unattended !== undefined, isolated)
+        const message =
+          input.action === "shell" && effect === "deny" && !isolated
+            ? "Studio has no verified shell executor for this workspace."
+            : event.message
+        return { effect, message, policy: effective }
+      }
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
@@ -240,17 +252,21 @@ const layer = Layer.effect(
     })
 
     function request(input: AssertInput, message?: string): Request {
+      const manual = studioEnabled() && (input.action === "edit" || input.studioIsolated === true)
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
-        save: input.save,
+        save: manual ? undefined : input.save,
         // Tools copy optional inputs straight into metadata; undefined values are not JSON and would
         // fail the HttpApi response encoder when clients list pending requests.
-        metadata:
-          input.metadata &&
-          Object.fromEntries(Object.entries(input.metadata).filter(([, value]) => value !== undefined)),
+        metadata: input.metadata || manual
+          ? {
+              ...Object.fromEntries(Object.entries(input.metadata ?? {}).filter(([, value]) => value !== undefined)),
+              ...(manual ? { studioManual: true } : {}),
+            }
+          : undefined,
         source: row(input.source),
         message,
       }

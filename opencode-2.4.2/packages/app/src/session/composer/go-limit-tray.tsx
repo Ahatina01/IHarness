@@ -98,6 +98,7 @@ export function SessionGoLimitTray(props: {
             <Show when={current.reset}>{(time) => <> {language.t("session.goLimit.reset", { time: time() })}</>}</Show>
           </div>
           <div class="flex shrink-0 items-center gap-1">
+            <Show when={document.documentElement.dataset.studio !== "true"}>
             <Button
               data-action="session-go-limit-extra-usage"
               type="button"
@@ -108,6 +109,7 @@ export function SessionGoLimitTray(props: {
             >
               {language.t("session.goLimit.extraUsage")}
             </Button>
+            </Show>
             <Show when={freeModel()}>
               <Button
                 data-action="session-go-limit-free"

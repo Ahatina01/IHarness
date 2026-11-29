@@ -659,6 +659,41 @@ describe("ShellTool scanner permissions", () => {
     ))
 })
 
+const studioShellTest = isWindows && process.env.STUDIO_TEST_RUNNER ? permissionIt.live : permissionIt.live.skip
+studioShellTest("Studio AppContainer requires a fresh confirmation and never writes the live workspace", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const previous = [process.env.OPENCODE_STUDIO, process.env.OPENCODE_STUDIO_RUNNER] as const
+          process.env.OPENCODE_STUDIO = "1"
+          process.env.OPENCODE_STUDIO_RUNNER = process.env.STUDIO_TEST_RUNNER
+          return previous
+        }),
+        ([mode, runner]) => Effect.sync(() => {
+          if (mode === undefined) delete process.env.OPENCODE_STUDIO
+          else process.env.OPENCODE_STUDIO = mode
+          if (runner === undefined) delete process.env.OPENCODE_STUDIO_RUNNER
+          else process.env.OPENCODE_STUDIO_RUNNER = runner
+        }),
+      )
+      yield* withScanner((registry, fixture) =>
+        Effect.gen(function* () {
+          const live = path.join(fixture.active, "marker")
+          const command = "echo STAGED>marker & type marker"
+          const denied = yield* runPermissionCommand(registry, command, live, ["reject"])
+          expect(Exit.isFailure(denied.exit)).toBe(true)
+          const allowed = yield* runPermissionCommand(registry, command, live, ["once"])
+          expect(allowed.requests).toMatchObject([{ action: "shell", metadata: { studioManual: true, studioSandbox: true } }])
+          expect(allowed.requests[0].save).toBeUndefined()
+          expect(allowed.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+          expect(yield* Effect.promise(() => Bun.file(live).exists())).toBe(false)
+        }),
+      )
+    }),
+  ),
+)
+
 describe("ShellTool conditional process substitution", () => {
   const test = isWindows || !Bun.which("bash") ? permissionIt.live.skip : permissionIt.live
   test("a nested deny prevents the substitution from running", () =>

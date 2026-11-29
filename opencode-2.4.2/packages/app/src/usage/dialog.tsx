@@ -20,6 +20,7 @@ import {
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useData } from "@/runtime/server/current"
+import { formatServerError } from "@/runtime/server/errors"
 import { useUsageFormat } from "./format"
 import {
   type BudgetLabel,
@@ -103,10 +104,17 @@ export function DialogUsage(props: {
           outcome: limits === null ? { kind: "signed-out" } : { kind: "limits", info: limits },
         })
       })
-      .catch(() => dispatch({ type: "load.failed", attempt }))
+      .catch((error: unknown) => {
+        const message = formatServerError(error)
+        const status = /^OpenCode Go usage API returned HTTP (401|403|429)\.$/.exec(message)?.[1]
+        const problem = status === "401" ? "unauthorized" : status === "403" ? "noAccess" : status === "429" ? "busy" : undefined
+        dispatch({ type: "load.failed", attempt, problem })
+      })
   }
 
   onMount(() => start.effects.forEach(run))
+  const refreshTimer = setInterval(() => dispatch({ type: "refresh" }), 60_000)
+  onCleanup(() => clearInterval(refreshTimer))
   createEffect(
     on(
       () => props.location,
@@ -135,7 +143,9 @@ export function DialogUsage(props: {
                 <Panel gap={8}>
                   <Message
                     title={language.t("usage.signedOut.title")}
-                    body={language.t("usage.signedOut.body")}
+                    body={language.t(document.documentElement.dataset.studio === "true"
+                      ? "usage.go.connectKey"
+                      : "usage.signedOut.body")}
                   />
                 </Panel>
               </div>
@@ -149,7 +159,12 @@ export function DialogUsage(props: {
                   <Match when={view().status === "failed"}>
                     <div class="flex flex-col items-center gap-3">
                       <span class="text-[13px] leading-text-compact font-[440] tracking-[-0.04px] text-v2-text-text-muted">
-                        {language.t("usage.error")}
+                        {(() => {
+                          const current = view()
+                          return language.t(current.status === "failed" && current.problem
+                            ? `usage.go.problem.${current.problem}`
+                            : "usage.error")
+                        })()}
                       </span>
                       <Button variant="neutral" onClick={() => dispatch({ type: "retry" })}>
                         {language.t("usage.retry")}
@@ -169,6 +184,15 @@ export function DialogUsage(props: {
           model={props.model}
           credits={props.credits}
           onSwitchModel={props.onSwitchModel}
+          refreshing={(() => {
+            const current = view()
+            return current.status === "ready" && current.refreshing
+          })()}
+          stale={(() => {
+            const current = view()
+            return current.status === "ready" && current.stale
+          })()}
+          onRefresh={() => dispatch({ type: "refresh" })}
         />
       )}
     </Show>
@@ -181,6 +205,9 @@ export function UsageDialogContent(props: {
   model?: CurrentModel
   credits?: boolean
   onSwitchModel?: () => void
+  refreshing?: boolean
+  stale?: boolean
+  onRefresh?: () => void
 }) {
   const language = useLanguage()
   const platform = usePlatform()
@@ -188,12 +215,16 @@ export function UsageDialogContent(props: {
   const format = useUsageFormat()
   const view = () => usageView(props.info, { model: props.model, credits: props.credits })
   const workspace = () => view().workspace ?? language.t("usage.workspace.fallback")
+  const studioGo = () => props.info.workspace.usageURL === "https://opencode.ai/console/go"
+  const [now, setNow] = createSignal(Date.now())
+  const clock = setInterval(() => setNow(Date.now()), 1_000)
+  onCleanup(() => clearInterval(clock))
 
   const vendors = (list: readonly string[]) =>
     new Intl.ListFormat(language.intl(), { style: "long", type: "conjunction" }).format(list)
 
   const duration = (until: number) => {
-    const minutes = Math.max(1, Math.floor((until - Date.now()) / 60_000))
+    const minutes = Math.max(1, Math.ceil((until - now()) / 60_000))
 
     if (minutes >= 1_440)
       return language.t("usage.duration.days", {
@@ -331,8 +362,15 @@ export function UsageDialogContent(props: {
       footer={
         <>
           <span class="flex h-7 min-w-0 flex-1 items-center">
-            <Line class="text-v2-text-text-faint">{footer()}</Line>
+            <Line class="text-v2-text-text-faint">
+              {studioGo() ? language.t("usage.go.budgetUnavailable") : footer()}
+            </Line>
           </span>
+          <Show when={studioGo() && props.onRefresh}>
+            <Button variant="ghost" disabled={props.refreshing} onClick={() => props.onRefresh?.()}>
+              {language.t("usage.go.refresh")}
+            </Button>
+          </Show>
           <Button
             variant="ghost"
             class="text-v2-text-text-muted!"
@@ -343,7 +381,17 @@ export function UsageDialogContent(props: {
         </>
       }
     >
-      <Show when={view().callout}>
+      <Show when={studioGo()}>
+        <div class="px-3">
+          <Panel gap={8}>
+            <Message
+              title={language.t(props.stale ? "usage.go.staleTitle" : "usage.go.connected")}
+              body={language.t(props.stale ? "usage.go.staleBody" : "usage.go.source")}
+            />
+          </Panel>
+        </div>
+      </Show>
+      <Show when={!studioGo() && view().callout}>
         {(value) => (
           <div data-slot="usage-callout" class="flex items-stretch gap-0.5 px-4">
             <div class="w-0.5 shrink-0 bg-v2-state-fg-danger" />
@@ -366,8 +414,14 @@ export function UsageDialogContent(props: {
                     <Show when={index() > 0}>
                       <Divider />
                     </Show>
-                    <GoItem row={row} used={language.t("usage.go.used", { percent: Math.round(row.percent) })}>
-                      {language.t("usage.go.resetsIn", { duration: duration(row.resetsAt) })}
+                    <GoItem
+                      row={row}
+                      used={language.t("usage.go.used", { percent: Math.round(row.percent) })}
+                      remaining={studioGo() ? language.t("usage.go.remaining", { percent: 100 - row.percent }) : undefined}
+                    >
+                      {row.resetsAt <= now()
+                        ? language.t("usage.go.resetPending")
+                        : language.t("usage.go.resetsIn", { duration: duration(row.resetsAt) })}
                     </GoItem>
                   </>
                 )}
@@ -376,6 +430,7 @@ export function UsageDialogContent(props: {
           </Section>
         )}
       </Show>
+      <Show when={!studioGo()}>
       <Section label={language.t("usage.section.console")} badge={view().workspace} dimmed={view().dimmed}>
         <Show
           when={view().budgets.length > 0}
@@ -442,6 +497,7 @@ export function UsageDialogContent(props: {
           </Panel>
         </Show>
       </Section>
+      </Show>
     </UsageFrame>
   )
 }
@@ -525,7 +581,7 @@ function Line(props: { class?: string; children: JSX.Element }) {
   )
 }
 
-function GoItem(props: { row: GoRow; used: string; children: JSX.Element }) {
+function GoItem(props: { row: GoRow; used: string; remaining?: string; children: JSX.Element }) {
   const language = useLanguage()
 
   return (
@@ -537,6 +593,9 @@ function GoItem(props: { row: GoRow; used: string; children: JSX.Element }) {
         </Spend>
       </div>
       <Track fill={props.row.percent / 100} reached={props.row.limited} />
+      <Show when={props.remaining}>
+        <Line class="text-v2-text-text-muted">{props.remaining}</Line>
+      </Show>
     </Item>
   )
 }

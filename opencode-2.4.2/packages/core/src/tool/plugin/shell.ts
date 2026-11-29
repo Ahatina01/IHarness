@@ -15,6 +15,7 @@ import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
+import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
@@ -25,6 +26,8 @@ import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
 import { toolFailure } from "../runtime.js"
+import { studioEnabled } from "../../studio.js"
+import { runStudioSandbox, studioSandboxExecutable } from "../../studio-sandbox.js"
 
 export const name = "shell"
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
@@ -311,6 +314,7 @@ export const Plugin = {
     const agents = yield* Agent.Service
     const jobs = yield* Job.Service
     const access = yield* FileAccess.Service
+    const location = yield* Location.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const shell = yield* Shell.Service
     const shellSelect = yield* ShellSelect.Service
@@ -374,6 +378,70 @@ export const Plugin = {
       return timeout
     })
 
+    const isolated = Effect.fn("ShellTool.studio")(function* (input: typeof Input.Type, context: Tool.Context) {
+      const executable = studioSandboxExecutable()
+      if (!executable)
+        return yield* new ToolFailure({ message: "An isolated shell executor is unavailable for this workspace." })
+      if (input.background)
+        return yield* new ToolFailure({ message: "The Studio sandbox runs foreground commands. Remove the background option." })
+      if (!input.command.trim() || input.command.includes("\0") || input.command.length > 8_000)
+        return yield* new ToolFailure({ message: "Supply a Windows command of no more than 8,000 characters." })
+
+      const workingDirectory = yield* currentWorkingDirectory
+      const cwd = input.workdir ?? workingDirectory.absolute
+      const target = yield* access.resolve({
+        path: cwd,
+        base: input.workdir === undefined ? workingDirectory : undefined,
+        kind: "directory",
+      })
+      const requests = yield* ShellPermissions.requests(access, {
+        command: input.command,
+        program: "cmd.exe",
+        target,
+        once: true,
+        policy: Effect.gen(function* () {
+          const session = yield* sessions.get(context.sessionID)
+          const agent = yield* agents.resolve(context.agent)
+          return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
+        }),
+      })
+      const request = requests.find((item) => item.action === "shell")
+      if (!request || requests.some((item) => item.action === "external_directory"))
+        return yield* new ToolFailure({ message: "Studio could not verify the scope of the command." })
+      yield* permission.assert({
+        action: "shell",
+        resources: [...new Set([input.command, ...request.resources])],
+        studioIsolated: true,
+        metadata: { input: { command: input.command, workdir: target.resource }, studioSandbox: true },
+        ...Permission.invocation(context),
+      })
+      const checked = yield* access.resolve({ path: target.absolute, kind: "directory" })
+      const timeout = Math.min(input.timeout || DEFAULT_TIMEOUT_MS, 600_000)
+      const execute = Effect.tryPromise((signal) =>
+        runStudioSandbox({
+          executable,
+          workspace: location.directory,
+          directory: checked.absolute,
+          command: input.command,
+          timeout,
+          signal,
+        }),
+      )
+      const result = context.cancel
+        ? yield* Effect.raceFirst(
+            execute,
+            context.cancel.pipe(Effect.andThen(Effect.fail(new ToolFailure({ message: "Command stopped." })))),
+          )
+        : yield* execute
+      return toolResult({
+        ...result,
+        exit: result.exit ?? undefined,
+        status: "completed",
+        truncated: result.exit === 125,
+        output: result.output + "\nWindows AppContainer used a temporary copy. The live project was not changed by the command.",
+      }, timeout)
+    })
+
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
     // its session must still hear how it ended.
     const notifyWhenDone = (
@@ -428,10 +496,13 @@ export const Plugin = {
                 },
               }
             : { codemode: false },
-          description: description(shellName),
+          description: studioEnabled()
+            ? "Run a foreground Windows cmd.exe command after manual approval in a temporary AppContainer copy. Windows system tools are available. The live project is not changed. Use the edit and patch tools for approved changes. The sandbox has no network."
+            : description(shellName),
           input: Input,
           output: StructuredOutput,
           execute: (input, context) => {
+            if (studioEnabled()) return isolated(input, context).pipe(Effect.mapError(toolFailure("Studio shell failed")))
             // Code Mode input has no background parameter.
             const background = "background" in input && input.background === true
             // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.

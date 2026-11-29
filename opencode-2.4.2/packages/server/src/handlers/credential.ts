@@ -4,6 +4,7 @@ import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { AbsolutePath } from "@opencode/core/schema"
+import { studioEnabled } from "@opencode/core/studio"
 import { ConflictError } from "@opencode/protocol/errors"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
@@ -42,7 +43,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
             })
           const created = yield* credential.create(ctx.payload)
           const entry = entries(yield* credential.list(created.integrationID)).find((item) => item.id === created.id)
-          return { data: entry ?? { ...created, active: false } }
+          return { data: entry ?? { ...created, active: false, value: publicValue(created.value) } }
         }),
       )
       .handle(
@@ -82,6 +83,13 @@ function entries(credentials: Credential.Info[]) {
     integrationID: item.integrationID,
     label: item.label,
     active: selected.get(item.integrationID) === item.id,
-    value: item.value,
+    value: publicValue(item.value),
   }))
+}
+
+function publicValue(value: Credential.Value): Credential.Value {
+  if (!studioEnabled()) return value
+  if (value.type === "key") return { type: "key", key: "" }
+  if (value.type === "oauth") return { type: "oauth", methodID: value.methodID, expires: value.expires, access: "", refresh: "" }
+  return { type: "external", methodID: value.methodID }
 }

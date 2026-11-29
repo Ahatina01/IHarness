@@ -29,6 +29,30 @@ function replay(events: UsageDialogEvent[], start = startUsageDialog({ key: KEY,
 }
 
 describe("usage dialog machine", () => {
+  test("the Go panel refreshes and explicitly marks cached counters stale after a network error", () => {
+    const info = {
+      ...limitsA,
+      workspace: { id: "", usageURL: "https://opencode.ai/console/go" },
+      go: {
+        rolling: { percent: 7, limited: false, resetsAt: 1000 },
+        weekly: { percent: 8, limited: false, resetsAt: 2000 },
+        monthly: { percent: 9, limited: false, resetsAt: 3000 },
+      },
+    }
+    const ready = replay([{ type: "load.succeeded", attempt: 1, outcome: { kind: "limits", info } }]).state
+    const refresh = transitionUsageDialog(ready, { type: "refresh" })
+    expect(refresh.effects).toEqual([
+      { type: "sync", attempt: 2, key: KEY },
+      { type: "timer.start", attempt: 2, timeoutMs: USAGE_LOAD_TIMEOUT_MS },
+    ])
+    const stale = transitionUsageDialog(refresh.state, { type: "load.failed", attempt: 2 })
+    expect(selectUsageDialogView(stale.state)).toEqual({ status: "ready", info, refreshing: false, stale: true })
+    for (const problem of ["unauthorized", "noAccess"] as const) {
+      const failed = transitionUsageDialog(refresh.state, { type: "load.failed", attempt: 2, problem })
+      expect(selectUsageDialogView(failed.state)).toEqual({ status: "failed", problem })
+    }
+  })
+
   test("a failed refresh over cached limits offers Try again instead of the stale numbers", () => {
     const start = startUsageDialog({ key: KEY, cached: limitsA })
 
