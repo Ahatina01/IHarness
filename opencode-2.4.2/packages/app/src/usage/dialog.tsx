@@ -52,6 +52,7 @@ export function DialogUsage(props: {
 }) {
   const data = useData()
   const language = useLanguage()
+  const studio = document.documentElement.dataset.studio === "true"
   const key = (location: LocationRef) => JSON.stringify([location.directory, location.workspaceID ?? null])
 
   const start = startUsageDialog({
@@ -142,10 +143,8 @@ export function DialogUsage(props: {
               <div class="flex flex-col px-3 pb-3">
                 <Panel gap={8}>
                   <Message
-                    title={language.t("usage.signedOut.title")}
-                    body={language.t(document.documentElement.dataset.studio === "true"
-                      ? "usage.go.connectKey"
-                      : "usage.signedOut.body")}
+                    title={language.t(studio ? "usage.go.connectTitle" : "usage.signedOut.title")}
+                    body={language.t(studio ? "usage.go.connectKey" : "usage.signedOut.body")}
                   />
                 </Panel>
               </div>

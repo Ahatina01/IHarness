@@ -1507,6 +1507,7 @@ export const dict = {
   "usage.go.budgetUnavailable": "Plan and monetary balance unavailable",
   "usage.go.refresh": "Refresh",
   "usage.go.button": "Go limits",
+  "usage.go.connectTitle": "Connect OpenCode Go",
   "usage.go.connectKey": "Add your OpenCode Go API key in provider settings.",
   "usage.go.problem.unauthorized": "OpenCode Go rejected the API key.",
   "usage.go.problem.noAccess": "This API key does not have access to OpenCode Go.",
