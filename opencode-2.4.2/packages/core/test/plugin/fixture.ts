@@ -89,6 +89,8 @@ const configLayer = Config.testLayer()
 const permissionLayer = Layer.succeed(
   Permission.Service,
   Permission.Service.of({
+    studioSettings: () => Effect.succeed({ enabled: false, profile: "strict", rules: [], journal: [] }),
+    updateStudioSettings: () => Effect.succeed(false),
     close: Effect.void,
     ask: (input) => Effect.succeed({ id: input.id ?? Permission.ID.create(), effect: "ask" }),
     assert: () => Effect.void,

@@ -179,6 +179,10 @@ import type {
   ProjectUpdateOutput,
   FormListInput,
   FormListOutput,
+  PermissionStudioGetInput,
+  PermissionStudioGetOutput,
+  PermissionStudioUpdateInput,
+  PermissionStudioUpdateOutput,
   PermissionRequestListInput,
   PermissionRequestListOutput,
   PermissionSavedListInput,
@@ -2353,6 +2357,33 @@ export function make(options: ClientOptions) {
         ),
     },
     permission: {
+      studio: {
+        get: (input?: PermissionStudioGetInput, requestOptions?: RequestOptions) =>
+          request<PermissionStudioGetOutput>(
+            {
+              method: "GET",
+              path: `/api/permission/studio`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        update: (input: PermissionStudioUpdateInput, requestOptions?: RequestOptions) =>
+          request<PermissionStudioUpdateOutput>(
+            {
+              method: "PUT",
+              path: `/api/permission/studio`,
+              query: { location: input["location"] },
+              body: { change: input["change"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       request: {
         list: (input?: PermissionRequestListInput, requestOptions?: RequestOptions) =>
           request<PermissionRequestListOutput>(

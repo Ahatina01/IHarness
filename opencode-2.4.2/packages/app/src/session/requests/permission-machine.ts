@@ -2,7 +2,7 @@ export const PERMISSION_REPLY_TIMEOUT_MS = 15_000
 
 export const PERMISSION_REPLIED_LIMIT = 256
 
-export type PermissionDecision = "once" | "always" | "reject"
+export type PermissionDecision = "once" | "session" | "always" | "reject"
 
 // One permission request's manual reply from the dock. `attempt` advances on each try, so a late failure or timeout
 // from an earlier click cannot move a newer one. `replied` is terminal: an answered request never re-enables or

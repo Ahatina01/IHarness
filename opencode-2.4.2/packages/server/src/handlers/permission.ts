@@ -29,6 +29,10 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
     })
 
     return handlers
+      .handle("permission.studio.get", () => Permission.Service.use((permission) => permission.studioSettings()))
+      .handle("permission.studio.update", ({ payload }) => Permission.Service.use((permission) =>
+        permission.updateStudioSettings(payload.change).pipe(Effect.map((updated) => ({ updated }))),
+      ))
       .handle(
         "permission.request.list",
         Effect.fn(function* () {

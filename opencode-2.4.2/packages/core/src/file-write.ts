@@ -12,6 +12,7 @@ import { Permission } from "./permission.js"
 import type { SessionErrors } from "./session/error.js"
 import { fileDiff } from "./tool/plugin/file-diff.js"
 import { studioEnabled } from "./studio.js"
+import { studioEditRule } from "./permission/studio-rules.js"
 
 export interface WriteInput {
   readonly path: string
@@ -34,6 +35,7 @@ export interface Interface {
     target: FileAccess.Target,
     context: FileAccess.Invocation,
     preview?: FileDiff.Info,
+    reusable?: boolean,
   ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
   /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
   readonly commit: (
@@ -81,12 +83,14 @@ const layer = Layer.effect(
       target: FileAccess.Target,
       context: FileAccess.Invocation,
       preview?: FileDiff.Info,
+      reusable?: boolean,
     ) {
       if (studioEnabled() && preview && preview.patch.length > 256 * 1024)
         return yield* new Environment.Failed({ path: target.resource, cause: "The diff is too large to review in Studio." })
       yield* permission.assert({
         action: "edit",
         resources: [target.resource],
+        studioRule: studioEnabled() && reusable ? studioEditRule("edit", target.resource) : undefined,
         save: [FileAccess.always(target)],
         metadata: preview ? { files: [preview], ...(studioEnabled() ? { diff: preview.patch } : {}) } : undefined,
         ...Permission.invocation(context),

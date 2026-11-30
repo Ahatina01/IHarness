@@ -1,7 +1,12 @@
+param(
+    [ValidatePattern('^[a-z0-9][a-z0-9-]{0,63}$')]
+    [string]$PackageName = 'studio-package'
+)
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'studio-env.ps1')
 
-$archive = Join-Path $studioRuntime 'studio-package/OpenCode-Studio-Portable-2.4.2-x64.zip'
+$archive = Join-Path $studioRuntime "$PackageName/OpenCode-Studio-Portable-2.4.2-x64.zip"
 $scratch = Join-Path $studioRuntime ('Проверка Studio portable-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch | Out-Null
 tar.exe -xf $archive -C $scratch

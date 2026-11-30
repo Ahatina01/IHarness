@@ -458,7 +458,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
     permission: (entry: InboxEntry) =>
       sessionPermissionRequest(family(entry), entry.ctx.data.session.permission.list, entry.session.id),
     form: (entry: InboxEntry) => sessionFormRequest(family(entry), entry.ctx.data.session.form.list, entry.session.id),
-    decide: (entry: InboxEntry, decision: "once" | "always" | "reject") => {
+    decide: (entry: InboxEntry, decision: "once" | "session" | "always" | "reject") => {
       const request = sessionPermissionRequest(family(entry), entry.ctx.data.session.permission.list, entry.session.id)
 
       if (!request) return

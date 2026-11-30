@@ -15,6 +15,8 @@ import {
 } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
+const StudioProfile = Schema.Literals(["strict", "balanced", "trusted"])
+
 export const makePermissionGroup = <
   LocationId extends HttpApiMiddleware.AnyId,
   LocationService,
@@ -25,6 +27,41 @@ export const makePermissionGroup = <
   sessionLocationMiddleware: Context.Key<SessionLocationId, SessionLocationService>,
 ) =>
   HttpApiGroup.make("server.permission")
+    .add(
+      HttpApiEndpoint.get("permission.studio.get", "/api/permission/studio", {
+        query: LocationQuery,
+        success: Schema.Struct({
+          enabled: Schema.Boolean,
+          profile: StudioProfile,
+          rules: Schema.Array(PermissionSaved.Info),
+          journal: Schema.Array(Schema.Struct({
+            time: Schema.Number,
+            sessionID: Session.ID,
+            action: Schema.String,
+            result: Schema.Literals(["allow", "deny"]),
+            rule: Schema.String.pipe(Schema.optional),
+          })),
+        }),
+      }).middleware(locationMiddleware).annotateMerge(locationQueryOpenApi).annotateMerge(
+        OpenApi.annotations({ identifier: "permission.studio.get", summary: "Read Studio project permission settings" }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.put("permission.studio.update", "/api/permission/studio", {
+        query: LocationQuery,
+        payload: Schema.Struct({ change: Schema.Union([
+          Schema.Struct({ type: Schema.Literal("profile"), profile: StudioProfile }),
+          Schema.Struct({ type: Schema.Literal("reset") }),
+          Schema.Struct({ type: Schema.Literal("remove"), id: PermissionSaved.ID }),
+          Schema.Struct({
+            type: Schema.Literal("edit"), id: PermissionSaved.ID, command: Schema.String, workdir: Schema.String,
+          }),
+        ]) }),
+        success: Schema.Struct({ updated: Schema.Boolean }),
+      }).middleware(locationMiddleware).annotateMerge(locationQueryOpenApi).annotateMerge(
+        OpenApi.annotations({ identifier: "permission.studio.update", summary: "Update Studio project permission settings" }),
+      ),
+    )
     .add(
       HttpApiEndpoint.get("permission.request.list", "/api/permission/request", {
         query: LocationQuery,

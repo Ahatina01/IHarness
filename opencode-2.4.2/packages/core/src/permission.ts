@@ -1,7 +1,7 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Schema, Scope, Semaphore } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
@@ -13,7 +13,8 @@ import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
-import { studioEnabled, studioPermission } from "./studio.js"
+import { studioEnabled, studioPermission, studioPlanAllows, studioRequiresApproval } from "./studio.js"
+import { studioRuleEligible, studioRuleKind, studioRuleScope, studioShellRule, type StudioProfile } from "./permission/studio-rules.js"
 
 export * as Policy from "./permission/policy.js"
 const PermissionEffect = Permission.Effect
@@ -38,6 +39,8 @@ export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly agent?: Agent.ID
   /** Only the built-in Studio runner sets this after selecting the AppContainer executor. */
   readonly studioIsolated?: true
+  /** A canonical reusable rule emitted only by a built-in tool that verified the operation. */
+  readonly studioRule?: string
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -135,6 +138,13 @@ export interface Interface {
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
   readonly forSession: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<Request>>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
+  readonly studioSettings: () => Effect.Effect<{
+    enabled: boolean
+    profile: StudioProfile
+    rules: ReadonlyArray<PermissionSaved.Info>
+    journal: ReadonlyArray<StudioAudit>
+  }>
+  readonly updateStudioSettings: (change: StudioChange) => Effect.Effect<boolean>
   /**
    * Marks `call` as made by `parent`, such as a call inside a Code Mode program. It has an ID of its own but no row,
    * so until the scope closes, requests naming it as their source show on `parent`'s row.
@@ -146,9 +156,16 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 
 interface Pending {
   readonly request: Request
-  readonly agent?: Agent.ID
+  readonly input: AssertInput
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
 }
+
+type StudioAudit = { time: number; action: string; result: "allow" | "deny"; sessionID: SessionSchema.ID; rule?: string }
+type StudioChange =
+  | { type: "profile"; profile: StudioProfile }
+  | { type: "reset" }
+  | { type: "remove"; id: PermissionSaved.ID }
+  | { type: "edit"; id: PermissionSaved.ID; command: string; workdir: string }
 
 const layer = Layer.effect(
   Service,
@@ -161,7 +178,72 @@ const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
+    const studioScope = studioRuleScope(location.directory)
+    const profileAction = `studio-profile:${studioScope}`
+    const studioLock = yield* Semaphore.make(1)
+    const studioSessionRules = new Set<string>()
+    const studioJournal: StudioAudit[] = []
     let closed = false
+
+    const studioRows = () => saved.list({ projectID: location.project.id })
+    const studioSettings: Interface["studioSettings"] = Effect.fnUntraced(function* () {
+      const enabled = studioEnabled()
+      const rows = enabled ? yield* studioRows() : []
+      const resource = rows.find((item) => item.action === profileAction)?.resource
+      return {
+        enabled,
+        profile: resource === "balanced" || resource === "trusted" ? resource : "strict",
+        rules: rows.filter((item) => item.action === studioScope),
+        journal: studioJournal.slice(),
+      }
+    })
+
+    const updateStudioSettings: Interface["updateStudioSettings"] = (change) =>
+      studioLock.withPermit(Effect.gen(function* () {
+        if (!studioEnabled()) return false
+        const rows = yield* studioRows()
+        if (change.type === "profile") {
+          const current = rows.find((item) => item.action === profileAction)
+          if (current)
+            return yield* saved.update({ id: current.id, resource: change.profile }).pipe(
+              Effect.as(true), Effect.catch(() => Effect.succeed(false)),
+            )
+          yield* saved.add({ projectID: location.project.id, action: profileAction, resources: [change.profile] })
+          return true
+        }
+        const rules = rows.filter((item) => item.action === studioScope)
+        if (change.type === "reset") {
+          yield* Effect.forEach(rules, (rule) => saved.remove(rule.id), { discard: true })
+          studioSessionRules.clear()
+          return true
+        }
+        const existing = rules.find((rule) => rule.id === change.id)
+        if (!existing) return false
+        if (change.type === "remove") {
+          yield* saved.remove(change.id)
+          return true
+        }
+        if (studioRuleKind(existing.resource) !== "shell") return false
+        const resource = studioShellRule({ ...change, network: false, writeback: false })
+        if (!resource) return false
+        return yield* saved.update({ id: change.id, resource }).pipe(
+          Effect.as(true), Effect.catch(() => Effect.succeed(false)),
+        )
+      }))
+
+    function audit(input: AssertInput, result: StudioAudit["result"]) {
+      if (!studioEnabled()) return
+      studioJournal.unshift({
+        time: Date.now(),
+        sessionID: input.sessionID,
+        action: input.action,
+        result,
+        ...(input.studioRule ? { rule: input.studioRule } : {}),
+      })
+      if (studioJournal.length > 200) studioJournal.pop()
+    }
+
+    const sessionRule = (input: AssertInput) => JSON.stringify([input.sessionID, input.studioRule])
 
     const close = Effect.gen(function* () {
       closed = true
@@ -180,7 +262,7 @@ const layer = Layer.effect(
 
     const savedPolicy = Effect.fnUntraced(function* () {
       return PermissionPolicy.fromRules(
-        (yield* saved.list({ projectID: location.project.id })).map(
+        (yield* studioRows()).filter((item) => !/^studio-(?:shell|profile):/.test(item.action)).map(
           (item): Permission.Rule => ({
             action: item.action,
             resource: item.resource,
@@ -194,7 +276,10 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return {
+        agent: agentID ?? session.agent,
+        base: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+      }
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -209,7 +294,9 @@ const layer = Layer.effect(
     }
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
-      const base = yield* configured(input.sessionID, input.agent)
+      const { base, agent } = yield* configured(input.sessionID, input.agent)
+      if (studioEnabled() && agent === "plan" && !studioPlanAllows(input.action, input.resources))
+        return { effect: "deny" as const, policy: base }
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
         return { effect: "deny" as const, policy: base }
       const effective = PermissionPolicy.fallback(base, yield* savedPolicy())
@@ -224,14 +311,25 @@ const layer = Layer.effect(
         effect,
       })
       const unattended = yield* Unattended
-      if (studioEnabled() && ["edit", "shell", "external_directory"].includes(input.action)) {
+      if (studioEnabled() && studioRequiresApproval(input.action, input.resources)) {
         const isolated = input.studioIsolated === true
         const effect = studioPermission(input.action, event.effect, unattended !== undefined, isolated)
+        const protectedEffect: Permission.Effect = effect === "deny" || unattended !== undefined ? "deny" : "ask"
+        const kind = input.studioRule && studioRuleKind(input.studioRule)
+        const reusable = kind === "edit" ? input.action === "edit" : !!kind && input.action === "shell" && isolated
+        if (effect === "ask" && reusable && input.studioRule && !event.message) {
+          const { profile, rules } = yield* studioSettings()
+          if (studioRuleEligible(input.studioRule, profile)) {
+            if (studioSessionRules.has(sessionRule(input)) || rules.some((rule) => rule.resource === input.studioRule))
+              return { effect: "allow" as const, policy: effective }
+            return { effect, message: event.message, policy: effective, studioReusable: true }
+          }
+        }
         const message =
           input.action === "shell" && effect === "deny" && !isolated
             ? "Studio has no verified shell executor for this workspace."
             : event.message
-        return { effect, message, policy: effective }
+        return { effect: protectedEffect, message, policy: effective }
       }
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective }
@@ -251,8 +349,8 @@ const layer = Layer.effect(
       }
     })
 
-    function request(input: AssertInput, message?: string): Request {
-      const manual = studioEnabled() && (input.action === "edit" || input.studioIsolated === true)
+    function request(input: AssertInput, message?: string, studioReusable?: boolean): Request {
+      const manual = studioEnabled() && studioRequiresApproval(input.action, input.resources)
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
@@ -265,6 +363,9 @@ const layer = Layer.effect(
           ? {
               ...Object.fromEntries(Object.entries(input.metadata ?? {}).filter(([, value]) => value !== undefined)),
               ...(manual ? { studioManual: true } : {}),
+              ...(studioReusable === true && input.studioRule
+                ? { studioReusable: true, studioRuleKind: studioRuleKind(input.studioRule) }
+                : {}),
             }
           : undefined,
         source: row(input.source),
@@ -272,11 +373,11 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: Agent.ID) =>
+    const create = (request: Request, input: AssertInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const item = { request, input, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
@@ -294,8 +395,9 @@ const layer = Layer.effect(
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
-      const value = request(input, result.message)
-      if (result.effect === "ask") yield* create(value, input.agent)
+      const value = request(input, result.message, result.studioReusable)
+      if (result.effect === "ask") yield* create(value, input)
+      if (result.effect === "deny") audit(input, "deny")
       return { id: value.id, effect: result.effect }
     })
 
@@ -306,6 +408,7 @@ const layer = Layer.effect(
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             if (result.effect === "deny") {
+              audit(input, "deny")
               return yield* new BlockedError({
                 rules: PermissionPolicy.relevant(result.policy, input.action),
                 permission: input.action,
@@ -313,8 +416,11 @@ const layer = Layer.effect(
                 reason: result.message,
               })
             }
-            if (result.effect === "allow") return
-            const item = yield* create(request(input, result.message), input.agent)
+            if (result.effect === "allow") {
+              if (input.studioRule) audit(input, "allow")
+              return
+            }
+            const item = yield* create(request(input, result.message, result.studioReusable), input)
             return yield* restore(Deferred.await(item.deferred)).pipe(
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
@@ -361,6 +467,7 @@ const layer = Layer.effect(
           })
 
           if (input.reply === "reject") {
+            audit(existing.input, "deny")
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
@@ -369,6 +476,7 @@ const layer = Layer.effect(
             for (const [id, item] of pending) {
               if (item.request.sessionID !== existing.request.sessionID) continue
               if (item.request.source?.messageID !== existing.request.source?.messageID) continue
+              audit(item.input, "deny")
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
                 requestID: item.request.id,
@@ -384,6 +492,24 @@ const layer = Layer.effect(
             return
           }
 
+          const studioChoice = existing.input.studioRule !== undefined && existing.request.metadata?.studioReusable === true &&
+              (input.reply === "session" || input.reply === "always")
+          if (studioChoice && existing.input.studioRule) {
+            const rule = existing.input.studioRule
+            yield* studioLock.withPermit(Effect.gen(function* () {
+              if (!studioRuleEligible(rule, (yield* studioSettings()).profile)) return
+              if (input.reply === "always") {
+                yield* saved.add({ projectID: location.project.id, action: studioScope, resources: [rule] })
+                return
+              }
+              if (studioSessionRules.size >= 512) {
+                const oldest = studioSessionRules.values().next().value
+                if (oldest) studioSessionRules.delete(oldest)
+              }
+              studioSessionRules.add(sessionRule(existing.input))
+            }))
+          }
+
           if (input.reply === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,
@@ -393,13 +519,18 @@ const layer = Layer.effect(
           }
           yield* Deferred.succeed(existing.deferred, undefined)
           pending.delete(input.requestID)
-          if (input.reply !== "always" || !existing.request.save?.length) return
+          if (!studioChoice && (input.reply !== "always" || !existing.request.save?.length)) return
 
           for (const [id, item] of pending) {
-            const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
+            if (studioChoice && (
+              item.input.studioRule !== existing.input.studioRule ||
+              (input.reply === "session" && item.request.sessionID !== existing.request.sessionID)
+            )) continue
+            const result = yield* evaluateInput(item.input).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
             if (result?.effect !== "allow") continue
+            if (studioChoice) audit(item.input, "allow")
             yield* bus.publish(Permission.Event.Replied, {
               sessionID: item.request.sessionID,
               requestID: item.request.id,
@@ -424,7 +555,7 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
     })
 
-    return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
+    return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close, studioSettings, updateStudioSettings })
   }),
 )
 

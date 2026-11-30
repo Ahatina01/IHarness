@@ -14,10 +14,11 @@ const config: Configuration = {
   artifactName: "OpenCode-Studio-Setup-${version}-${arch}.${ext}",
   directories: { ...base.directories, output: process.env.STUDIO_PACKAGE_OUTPUT },
   electronDist,
-  files: [...(Array.isArray(base.files) ? base.files : []), "!resources/studio-sandbox.exe"],
+  files: [...(Array.isArray(base.files) ? base.files : []), "!resources/studio-sandbox.exe", "!resources/studio-gradle-compat.jar"],
   extraResources: [
     ...(Array.isArray(base.extraResources) ? base.extraResources : []),
     { from: "resources/studio-sandbox.exe", to: "studio-sandbox.exe" },
+    { from: "resources/studio-gradle-compat.jar", to: "studio-gradle-compat.jar" },
     { from: path.resolve(import.meta.dirname, "../../LICENSE"), to: "LICENSE-OpenCode.txt" },
   ],
   publish: null,

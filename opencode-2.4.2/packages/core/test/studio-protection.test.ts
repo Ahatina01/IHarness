@@ -1,8 +1,72 @@
 import { expect, test } from "bun:test"
 import { link as hardlink, mkdir, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { studioFilePath, studioPermission } from "../src/studio"
+import { studioFilePath, studioPermission, studioRequiresApproval } from "../src/studio"
+import { studioBuildRule, studioEditRule, studioRuleEligible, studioRuleScope, studioShellRule } from "../src/permission/studio-rules"
+import { studioBuildFingerprint } from "../src/studio-results"
 import { tmpdir } from "./fixture/tmpdir"
+
+test("reusable build approvals bind an offline invocation to its execution inputs", async () => {
+  await using directory = await tmpdir("studio-build-rule-")
+  const workspace = path.join(directory.path, "work")
+  const toolchain = path.join(directory.path, "tools")
+  await Promise.all([mkdir(workspace), mkdir(toolchain)])
+  const manifest = path.join(workspace, "package.json")
+  const runtime = path.join(toolchain, "node.exe")
+  await Promise.all([writeFile(manifest, "{}"), writeFile(runtime, "original")])
+  const digest = () => studioBuildFingerprint({ roots: [workspace, toolchain], runner: runtime })
+  const first = await digest()
+  expect(first).toMatch(/^[0-9a-f]{64}$/)
+  const options = { command: "npm test", workdir: ".", network: false, writeback: false, timeout: 5000 }
+  const rule = studioBuildRule(options, first)
+  expect(rule).toBeDefined()
+  expect(studioBuildRule({ ...options, network: true }, first)).toBeUndefined()
+  expect(studioBuildRule({ ...options, writeback: true }, first)).toBeUndefined()
+  expect(studioBuildRule({ ...options, command: "npm test & del src" }, first)).toBeUndefined()
+  expect(studioBuildRule({ ...options, timeout: 10_000 }, first)).not.toBe(rule)
+  await writeFile(manifest, '{"scripts":{"test":"different"}}')
+  expect(studioBuildRule(options, await digest())).not.toBe(rule)
+  await writeFile(manifest, "{}")
+  expect(studioBuildRule(options, await digest())).toBe(rule)
+  await writeFile(runtime, "replacement")
+  expect(studioBuildRule(options, await digest())).not.toBe(rule)
+})
+
+test("only existing source and documentation file updates can use an exact edit rule", () => {
+  expect(studioEditRule("edit", "src/main.py")).toBeDefined()
+  expect(studioEditRule("edit", "src/main.py")).not.toBe(studioEditRule("patch", "src/main.py"))
+  for (const file of ["../main.py", "src/secret.py", ".github/README.md", "scripts/build.py", "build.gradle.kts",
+    "src/settings.json", "src/node_modules/pack/readme.md", "src/COM1.ts", "src/.git/config"])
+    expect(studioEditRule("edit", file)).toBeUndefined()
+})
+
+test("web actions and direct reads of recognizable credential files stay manual", () => {
+  expect(studioRequiresApproval("websearch", ["example"])).toBe(true)
+  expect(studioRequiresApproval("read", ["config/.env.local"])).toBe(true)
+  expect(studioRequiresApproval("read", ["config\\private.pem"])).toBe(true)
+  expect(studioRequiresApproval("read", ["src/index.ts"])).toBe(false)
+})
+
+test("Studio saves only exact offline, disposable commands in the approved directory", () => {
+  const rule = (command: string, workdir = "src", network = false, writeback = false) =>
+    studioShellRule({ command, workdir, network, writeback })
+  expect(rule("dir /b")).toBeDefined()
+  expect(rule("dir")).not.toEqual(rule("dir /b"))
+  expect(rule("dir /b", "test")).not.toEqual(rule("dir /b"))
+  expect(rule("dir /b", "../other")).toBeUndefined()
+  expect(rule("dir /b", "src", true)).toBeUndefined()
+  expect(rule("dir /b", "src", false, true)).toBeUndefined()
+  for (const command of ["dir & whoami", "dir > out", "dir %TEMP%", "git status", "git push", "npm run build", "ver\nwhoami", "del file", "type .env"])
+    expect(rule(command)).toBeUndefined()
+})
+
+test("strict ignores rules and recursive listings are reusable only in trusted projects", () => {
+  const rule = studioShellRule({ command: "dir /s", workdir: ".", network: false, writeback: false })!
+  expect(studioRuleEligible(rule, "strict")).toBe(false)
+  expect(studioRuleEligible(rule, "balanced")).toBe(false)
+  expect(studioRuleEligible(rule, "trusted")).toBe(true)
+  expect(studioRuleScope("C:/one")).not.toEqual(studioRuleScope("C:/two"))
+})
 
 test("Studio requires a new decision even when a saved or project rule allows an edit", () => {
   expect(studioPermission("edit", "allow", false)).toBe("ask")

@@ -9,6 +9,7 @@ import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { PermissionTable } from "@opencode/core/permission/sql"
 import { PermissionSaved } from "@opencode/core/permission/saved"
+import { studioBuildRule, studioEditRule, studioShellRule } from "../src/permission/studio-rules"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -107,6 +108,84 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
     return { service, fiber, request }
   })
 }
+
+it.live("Studio applies exact session approvals and persistent project rules within the selected profile", () =>
+  Effect.gen(function* () {
+    const previous = process.env.OPENCODE_STUDIO
+    process.env.OPENCODE_STUDIO = "1"
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      if (previous === undefined) delete process.env.OPENCODE_STUDIO
+      else process.env.OPENCODE_STUDIO = previous
+    }))
+    const other = Session.ID.make("ses_other")
+    yield* setup()
+    yield* setup([], other)
+    const service = yield* Permission.Service
+    const shell = (command: string, workdir = ".") => assertion({
+      id: Permission.ID.create(),
+      action: "shell",
+      resources: [command],
+      studioIsolated: true,
+      studioRule: studioShellRule({ command, workdir, network: false, writeback: false }),
+    })
+    expect((yield* service.studioSettings()).profile).toBe("strict")
+    expect(yield* service.updateStudioSettings({ type: "profile", profile: "balanced" })).toBe(true)
+    const request = yield* waitForRequest(shell("dir /b"))
+    expect(request.request.metadata?.studioReusable).toBe(true)
+    yield* service.reply({ requestID: request.request.id, reply: "session" })
+    yield* Fiber.join(request.fiber)
+    expect(yield* service.allows(shell("dir /b"))).toBe(true)
+    expect(yield* service.allows({ ...shell("dir /b"), sessionID: other })).toBe(false)
+    expect(yield* service.allows(shell("dir /b", "src"))).toBe(false)
+    expect(yield* service.allows(shell("dir /b > file"))).toBe(false)
+    yield* service.assert(shell("dir /b"))
+    expect((yield* service.studioSettings()).journal[0]?.result).toBe("allow")
+
+    const project = yield* waitForRequest(shell("ver"))
+    yield* service.reply({ requestID: project.request.id, reply: "always" })
+    yield* Fiber.join(project.fiber)
+    expect(yield* service.allows({ ...shell("ver"), sessionID: other })).toBe(true)
+    const saved = (yield* service.studioSettings()).rules[0]!
+    expect(yield* service.updateStudioSettings({ type: "edit", id: saved.id, command: "ver & dir", workdir: "." })).toBe(false)
+    expect(yield* service.updateStudioSettings({ type: "edit", id: saved.id, command: "cd", workdir: "." })).toBe(true)
+    expect(yield* service.allows(shell("ver"))).toBe(false)
+    expect(yield* service.allows(shell("cd"))).toBe(true)
+    yield* service.updateStudioSettings({ type: "profile", profile: "strict" })
+    expect(yield* service.allows(shell("cd"))).toBe(false)
+    expect(yield* service.allows(shell("dir /b"))).toBe(false)
+    yield* service.updateStudioSettings({ type: "reset" })
+    expect((yield* service.studioSettings()).rules).toHaveLength(0)
+
+    yield* service.updateStudioSettings({ type: "profile", profile: "balanced" })
+    const build = (digest: string) => ({
+      ...shell("npm test"),
+      studioRule: studioBuildRule({ command: "npm test", workdir: ".", network: false, writeback: false, timeout: 2000 }, digest),
+    })
+    const review = yield* waitForRequest(build("a".repeat(64)))
+    expect(review.request.metadata?.studioRuleKind).toBe("build")
+    yield* service.reply({ requestID: review.request.id, reply: "always" })
+    yield* Fiber.join(review.fiber)
+    expect(yield* service.allows(build("a".repeat(64)))).toBe(true)
+    expect(yield* service.allows(build("b".repeat(64)))).toBe(false)
+
+    const edit = (tool: "edit" | "patch", path: string) => assertion({
+      id: Permission.ID.create(),
+      action: "edit",
+      resources: [path],
+      studioRule: studioEditRule(tool, path),
+    })
+    const editReview = yield* waitForRequest(edit("edit", "src/main.py"))
+    expect(editReview.request.metadata?.studioRuleKind).toBe("edit")
+    yield* service.reply({ requestID: editReview.request.id, reply: "always" })
+    yield* Fiber.join(editReview.fiber)
+    expect(yield* service.allows(edit("edit", "src/main.py"))).toBe(true)
+    expect(yield* service.allows(edit("patch", "src/main.py"))).toBe(false)
+    expect(yield* service.allows(edit("edit", "src/other.py"))).toBe(false)
+    expect(yield* service.allows(edit("edit", "src/secret.py"))).toBe(false)
+    yield* setRules([{ action: "edit", resource: "src/main.py", effect: "deny" }])
+    expect(yield* service.allows(edit("edit", "src/main.py"))).toBe(false)
+  }),
+)
 
 test("Permission.site saves a web URL's site as written, and only the URL itself when its site isn't plain", () => {
   expect(Permission.site("https://opencode.ai/docs/x?y#z")).toEqual(["https://opencode.ai", "https://opencode.ai/*"])

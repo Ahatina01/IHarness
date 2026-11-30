@@ -49,12 +49,14 @@ if ((Get-FileHash -LiteralPath $protected).Hash -ne $before -or (Test-Path -Lite
 $loopback = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $loopback.Start()
 try {
-    $scratch = New-Run
     $port = $loopback.LocalEndpoint.Port
-    $command = "curl.exe --silent --max-time 2 http://127.0.0.1:$port/ && exit /b 16 || echo NETWORK_DENIED"
-    $result = & $native $scratch $project . 10000 $command 2>&1 | ForEach-Object { "$_".Trim() }
-    if ($LASTEXITCODE -ne 0 -or $result -notcontains 'NETWORK_DENIED' -or $loopback.Pending()) {
-        throw "The sandbox loopback connection was not rejected. $result"
+    foreach ($mode in @('--offline', '--network')) {
+        $scratch = New-Run
+        $command = "curl.exe --silent --max-time 2 http://127.0.0.1:$port/ && exit /b 16 || echo NETWORK_DENIED"
+        $result = & $native $scratch $project . 10000 $command $mode 2>&1 | ForEach-Object { "$_".Trim() }
+        if ($LASTEXITCODE -ne 0 -or $result -notcontains 'NETWORK_DENIED' -or $loopback.Pending()) {
+            throw "The sandbox loopback connection was not rejected in $mode. $result"
+        }
     }
 } finally { $loopback.Stop() }
 
@@ -62,6 +64,41 @@ $scratch = New-Run
 $command = 'for /L %i in (1,1,2147483647) do @rem'
 $result = & $native $scratch $project . 500 $command 2>&1
 if ($LASTEXITCODE -ne 124 -or "$result" -notmatch 'timed out') { throw "The native timeout failed. $result" }
+
+$scratch = New-Run
+$command = 'node --version && npm --version && git --version && if defined USERPROFILE echo PROFILE_SET'
+$result = & $native $scratch $project . 10000 $command '--offline' 'node-git' 2>&1 | ForEach-Object { "$_".Trim() }
+if ($LASTEXITCODE -ne 0 -or $result -notcontains 'PROFILE_SET' -or "$result" -notmatch 'git version') {
+    throw "The isolated system toolchain is unavailable. $result"
+}
+
+$javaSource = Join-Path $project 'StudioProbe.java'
+Set-Content -LiteralPath $javaSource -Value 'public class StudioProbe { public static void main(String[] args) { System.out.print("JAVA_IN_APPCONTAINER"); } }'
+$scratch = New-Run
+$command = 'javac StudioProbe.java && java StudioProbe && (echo blocked>"%JAVA_HOME%\sdk-write-probe.txt") && exit /b 19 || echo TOOLCHAIN_READ_ONLY'
+$result = & $native $scratch $project . 30000 $command '--offline' 'java' 2>&1
+if ($LASTEXITCODE -ne 0 -or "$result" -notmatch 'JAVA_IN_APPCONTAINER' -or "$result" -notmatch 'TOOLCHAIN_READ_ONLY' -or
+    (Test-Path -LiteralPath (Join-Path $project 'StudioProbe.class'))) {
+    throw "Java compilation did not stay inside the sandbox. $result"
+}
+
+$package = Join-Path $project 'package.json'
+Set-Content -LiteralPath $package -Encoding utf8 -Value '{"name":"studio-sandbox-fixture","version":"1.0.0","private":true,"scripts":{"build":"node -e \"require(''node:fs'').writeFileSync(''built.txt'',''built'')\""}}'
+$scratch = New-Run
+$offlineProbe = 'curl.exe --silent --max-time 5 https://registry.npmjs.org/is-number && exit /b 17 || echo OFFLINE_DENIED'
+$result = & $native $scratch $project . 10000 $offlineProbe '--offline' 2>&1 | ForEach-Object { "$_".Trim() }
+if ($LASTEXITCODE -ne 0 -or $result -notcontains 'OFFLINE_DENIED') { throw 'The default profile reached the public Internet.' }
+
+$scratch = New-Run
+$command = 'npm install is-number@7.0.0 --ignore-scripts --no-audit --no-fund --fetch-retries=0 --registry=https://registry.npmjs.org && npm run build'
+$result = & $native $scratch $project . 60000 $command '--network' 'node' 2>&1 | ForEach-Object { "$_".Trim() }
+if ($LASTEXITCODE -ne 0) { throw "The approved Internet capability did not complete npm install and build. $result" }
+foreach ($path in @('node_modules/is-number/index.js', 'built.txt')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $scratch ('workspace/' + $path))) -or
+        (Test-Path -LiteralPath (Join-Path $project $path))) {
+        throw "The package or output file was not isolated. $path"
+    }
+}
 
 $watcher = Join-Path $project 'watcher.cmd'
 Set-Content -LiteralPath $watcher -Value @(
@@ -106,4 +143,4 @@ try {
 }
 '@ $native $scratch $project
 if ($LASTEXITCODE -ne 0) { throw 'The Windows job did not stop all descendant activity.' }
-Write-Output "Studio sandbox passed local I/O, outside I/O denial, loopback denial, secret filtering, timeout and descendant cancellation in $fixture."
+Write-Output "Studio sandbox passed local I/O, outside I/O denial, loopback denial, npm install/build, secret filtering, timeout and descendant cancellation in $fixture."

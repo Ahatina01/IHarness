@@ -6,6 +6,9 @@ import { Agent } from "@opencode/core/agent"
 import { Environment } from "@opencode/core/environment/index"
 import { PlanPlugin } from "@opencode/core/plugin/plan"
 import { Permission } from "@opencode/core/permission"
+import { Location } from "@opencode/core/location"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/schema/tool"
@@ -18,6 +21,7 @@ const sessionID = Session.ID.make("ses_plan_test")
 const plan = Agent.ID.make("plan")
 const home = "/home/plan-test"
 const planDirectory = path.join(home, ".opencode", "plan")
+const workspace = AbsolutePath.make(path.resolve("plan-project"))
 
 /** Runs the plan plugin against stubbed domains, capturing the plan agent and the tool hook. */
 const run = Effect.fnUntraced(function* () {
@@ -64,6 +68,10 @@ const run = Effect.fnUntraced(function* () {
   ).pipe(
     Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
     Effect.provideService(Environment.Service, Environment.make(Environment.localID, driver)),
+    Effect.provideService(Location.Service, Location.Service.of({
+      directory: workspace,
+      project: { id: Project.ID.make("studio-plan-test"), directory: workspace, canonical: workspace },
+    })),
   )
   if (!toolHook) return yield* Effect.die("plan plugin did not register a tool hook")
   return { toolHook, files: Environment.makeFiles(driver), planAgent }
@@ -100,6 +108,26 @@ describe("plan plugin instructions", () => {
 })
 
 describe("plan plugin mutations", () => {
+  it.live("Studio can save Markdown in the workspace plan folder and denies shells", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const before = process.env.OPENCODE_STUDIO
+          process.env.OPENCODE_STUDIO = "1"
+          return before
+        }),
+        (before) => Effect.sync(() => {
+          if (before === undefined) delete process.env.OPENCODE_STUDIO
+          else process.env.OPENCODE_STUDIO = before
+        }),
+      )
+      const { planAgent } = yield* run()
+      expect(Permission.evaluate("edit", ".opencode/plans/work.md", planAgent.permissions).effect).toBe("allow")
+      expect(Permission.evaluate("edit", "source.ts", planAgent.permissions).effect).toBe("deny")
+      expect(Permission.evaluate("shell", "npm install", planAgent.permissions).effect).toBe("deny")
+      expect(planAgent.instructions).toMatchObject({ selected: expect.stringContaining(path.join(workspace, ".opencode", "plans")) })
+    })),
+  )
   it.effect("does not create the Plan directory during activation", () =>
     Effect.gen(function* () {
       const { files } = yield* run()

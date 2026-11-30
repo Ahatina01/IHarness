@@ -1,6 +1,8 @@
 param(
     [switch]$Installer,
-    [switch]$SkipArchive
+    [switch]$SkipArchive,
+    [ValidatePattern('^[a-z0-9][a-z0-9-]{0,63}$')]
+    [string]$OutputName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +14,8 @@ $env:STUDIO_ELECTRON_DIST = Join-Path $studioRuntime 'electron-44.9.1'
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 $env:ELECTRON_BUILDER_CACHE = Join-Path $studioRuntime 'electron-builder-cache'
 
-$packageRoot = Join-Path $studioRuntime $(if ($Installer) { 'studio-installer' } else { 'studio-package' })
+$defaultOutput = if ($Installer) { 'studio-installer' } else { 'studio-package' }
+$packageRoot = Join-Path $studioRuntime $(if ($OutputName) { $OutputName } else { $defaultOutput })
 $env:STUDIO_PACKAGE_OUTPUT = $packageRoot
 $desktop = Join-Path $studioRoot 'opencode-2.4.2/packages/desktop'
 if (-not (Test-Path -LiteralPath (Join-Path $env:STUDIO_ELECTRON_DIST 'electron.exe') -PathType Leaf)) {

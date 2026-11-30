@@ -1937,6 +1937,36 @@ export interface FormApi<E = never> {
   readonly list: FormListOperation<E>
 }
 
+export type PermissionStudioGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type PermissionStudioGetOutput = {
+  readonly enabled: boolean
+  readonly profile: "strict" | "balanced" | "trusted"
+  readonly rules: ReadonlyArray<PermissionSaved.Info>
+  readonly journal: ReadonlyArray<{
+    readonly time: number
+    readonly sessionID: Session.ID
+    readonly action: string
+    readonly result: "allow" | "deny"
+    readonly rule?: string | undefined
+  }>
+}
+export type PermissionStudioGetOperation<E = never> = (
+  input?: PermissionStudioGetInput,
+) => Effect.Effect<PermissionStudioGetOutput, E>
+
+export type PermissionStudioUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly change:
+    | { readonly type: "profile"; readonly profile: "strict" | "balanced" | "trusted" }
+    | { readonly type: "reset" }
+    | { readonly type: "remove"; readonly id: PermissionSaved.ID }
+    | { readonly type: "edit"; readonly id: PermissionSaved.ID; readonly command: string; readonly workdir: string }
+}
+export type PermissionStudioUpdateOutput = { readonly updated: boolean }
+export type PermissionStudioUpdateOperation<E = never> = (
+  input: PermissionStudioUpdateInput,
+) => Effect.Effect<PermissionStudioUpdateOutput, E>
+
 export type PermissionRequestListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type PermissionRequestListOutput = {
   readonly location: Location.PublicRef
@@ -2003,6 +2033,10 @@ export type PermissionReplyOperation<E = never> = (
 ) => Effect.Effect<PermissionReplyOutput, E>
 
 export interface PermissionApi<E = never> {
+  readonly studio: {
+    readonly get: PermissionStudioGetOperation<E>
+    readonly update: PermissionStudioUpdateOperation<E>
+  }
   readonly request: { readonly list: PermissionRequestListOperation<E> }
   readonly saved: {
     readonly list: PermissionSavedListOperation<E>

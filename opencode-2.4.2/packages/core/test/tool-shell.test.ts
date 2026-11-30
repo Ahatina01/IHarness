@@ -322,6 +322,7 @@ const runPermissionCommand = (
   command: string,
   marker: string,
   replies: ReadonlyArray<Permission.Reply>,
+  options: Pick<typeof ShellTool.Input.Type, "network" | "writeback"> = {},
 ) =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
@@ -331,7 +332,7 @@ const runPermissionCommand = (
       Stream.runForEach((event) => Queue.offer(queue, event.data)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const execution = yield* executeTool(registry, call({ command }, `call-${Permission.ID.create()}`)).pipe(
+    const execution = yield* executeTool(registry, call({ command, ...options }, `call-${Permission.ID.create()}`)).pipe(
       Effect.forkScoped,
     )
     const requests = yield* Effect.forEach(replies, (reply) =>
@@ -347,7 +348,7 @@ const runPermissionCommand = (
     expect(yield* permission.list()).toEqual([])
     expect(yield* Queue.size(queue)).toBe(0)
     return { exit, requests }
-  }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(15)))
+  }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(options.network ? 30 : 15)))
 
 describe("ShellTool scanner permissions", () => {
   const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
@@ -688,6 +689,55 @@ studioShellTest("Studio AppContainer requires a fresh confirmation and never wri
           expect(allowed.requests[0].save).toBeUndefined()
           expect(allowed.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
           expect(yield* Effect.promise(() => Bun.file(live).exists())).toBe(false)
+          const applied = yield* runPermissionCommand(registry, command, live, ["once", "once"], {
+            writeback: true,
+            network: true,
+          })
+          expect(applied.requests).toMatchObject([
+            { action: "shell", metadata: { studioManual: true, studioNetwork: true, studioWriteback: true } },
+            { action: "edit", metadata: { studioImport: true, diff: expect.stringContaining("+STAGED") } },
+          ])
+          expect(applied.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+          expect(yield* Effect.promise(() => Bun.file(live).text())).toContain("STAGED")
+          yield* Effect.promise(() => fs.writeFile(path.join(fixture.active, "package.json"), JSON.stringify({
+            name: "studio-tools-fixture", version: "1.0.0", private: true,
+          })))
+          const dependency = path.join(fixture.active, "node_modules", "is-number", "index.js")
+          const npm = yield* runPermissionCommand(
+            registry,
+            "npm install is-number@7.0.0 --ignore-scripts --no-audit --no-fund --fetch-retries=0 --registry=https://registry.npmjs.org",
+            dependency,
+            ["once", "once"],
+            { network: true, writeback: true },
+          )
+          expect(npm.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+          expect(yield* Effect.promise(() => Bun.file(dependency).exists())).toBe(true)
+          const git = path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe")
+          const gitCommand = (args: string[]) => Effect.tryPromise(async () => {
+            const process = Bun.spawn([git, "-C", fixture.active, ...args], { stdout: "pipe", stderr: "pipe" })
+            const [code, out, err] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()])
+            if (code !== 0) throw new Error(err || out)
+            return out
+          })
+          yield* gitCommand(["init", "-b", "main"])
+          yield* gitCommand(["config", "user.name", "Studio test"])
+          yield* gitCommand(["config", "user.email", "fixture@example.invalid"])
+          yield* gitCommand(["remote", "add", "origin", "https://github.com/studio-fixture/never-push"])
+          const sentinel = path.join(fixture.active, "sentinel")
+          const commit = yield* runPermissionCommand(registry, `git add marker && git commit -m "Studio fixture"`, sentinel, ["once", "once"], {
+            writeback: true,
+          })
+          expect(commit.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+          expect(yield* gitCommand(["log", "-1", "--format=%s"])).toContain("Studio fixture")
+          const declinedPush = yield* runPermissionCommand(registry, "git push origin main", sentinel, ["reject"])
+          expect(Exit.isFailure(declinedPush.exit)).toBe(true)
+          expect(declinedPush.requests[0]).toMatchObject({
+            action: "shell",
+            metadata: {
+              studioManual: true, studioNetwork: true, studioGitHub: true,
+              input: { destination: expect.stringContaining("https://github.com/studio-fixture/never-push.git refs/heads/main @ ") },
+            },
+          })
         }),
       )
     }),

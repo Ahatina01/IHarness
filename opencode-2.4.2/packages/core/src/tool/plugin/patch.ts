@@ -19,6 +19,7 @@ import DESCRIPTION from "../patch.txt"
 import GRAMMAR from "../patch-grammar.txt"
 import { fileDiff } from "./file-diff.js"
 import { studioEnabled } from "../../studio.js"
+import { studioEditRule } from "../../permission/studio-rules.js"
 
 export const name = "patch"
 
@@ -220,9 +221,13 @@ export const Plugin = {
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
               ])
+              const single = prepared.length === 1 ? prepared[0] : undefined
+              const reusable = studio && single?.type === "update" && !single.movePath &&
+                single.before !== single.after && !!single.after.trim()
               yield* permission.assert({
                 action: "edit",
                 resources: [...new Set(targets.map((target) => target.resource))],
+                studioRule: reusable ? studioEditRule("patch", single.target.resource) : undefined,
                 save: [...new Set(targets.map(FileAccess.always))],
                 metadata: {
                   filepath: targets.map((target) => target.resource).join(", "),

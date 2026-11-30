@@ -329,7 +329,10 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview)
+              const match = matches[0]
+              const reusable = !!preview && !!match && input.replaceAll !== true && replaced !== source &&
+                !!replaced.trim() && match.end - match.start < source.length
+              yield* fileWrite.authorize(target, context, preview, reusable)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({

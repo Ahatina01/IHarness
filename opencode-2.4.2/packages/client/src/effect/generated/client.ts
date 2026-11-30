@@ -185,6 +185,10 @@ import type {
   ProjectUpdateOutput,
   FormListInput,
   FormListOutput,
+  PermissionStudioGetInput,
+  PermissionStudioGetOutput,
+  PermissionStudioUpdateInput,
+  PermissionStudioUpdateOutput,
   PermissionRequestListInput,
   PermissionRequestListOutput,
   PermissionSavedListInput,
@@ -1329,6 +1333,19 @@ const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInp
 
 const adaptGroupForm = (raw: RawClient["server.form"]) => ({ list: EndpointFormList(raw) })
 
+const EndpointPermissionStudioGet = (raw: RawClient["server.permission"]) => (input?: PermissionStudioGetInput) =>
+  preserveEffect<PermissionStudioGetOutput>()(
+    raw["permission.studio.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointPermissionStudioUpdate = (raw: RawClient["server.permission"]) => (input: PermissionStudioUpdateInput) =>
+  preserveEffect<PermissionStudioUpdateOutput>()(
+    raw["permission.studio.update"]({
+      query: { location: input["location"] },
+      payload: { change: input["change"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointPermissionRequestList = (raw: RawClient["server.permission"]) => (input?: PermissionRequestListInput) =>
   preserveEffect<PermissionRequestListOutput>()(
     raw["permission.request.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1402,6 +1419,7 @@ const EndpointPermissionReply = (raw: RawClient["server.permission"]) => (input:
   )
 
 const adaptGroupPermission = (raw: RawClient["server.permission"]) => ({
+  studio: { get: EndpointPermissionStudioGet(raw), update: EndpointPermissionStudioUpdate(raw) },
   request: { list: EndpointPermissionRequestList(raw) },
   saved: {
     list: EndpointPermissionSavedList(raw),

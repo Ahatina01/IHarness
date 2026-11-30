@@ -7,6 +7,8 @@ import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import path from "path"
 import { Permission } from "../permission.js"
+import { Location } from "../location.js"
+import { studioEnabled } from "../studio.js"
 
 const plan = Agent.ID.make("plan")
 
@@ -22,8 +24,10 @@ const unselected = `You are no longer the Plan agent, so you are NO LONGER in Pl
 export const Plugin = define({
   id: "opencode.plan",
   effect: Effect.fn(function* (ctx) {
-    const global = yield* Global.Service
-    const directory = path.join(global.home, ".opencode", "plan")
+    const studio = studioEnabled()
+    const directory = studio
+      ? path.join((yield* Location.Service).directory, ".opencode", "plans")
+      : path.join((yield* Global.Service).home, ".opencode", "plan")
     yield* ctx.agent.transform((editor) => {
       editor.update(plan, (item) => {
         item.name = Agent.Name.make("Plan")
@@ -32,7 +36,15 @@ export const Plugin = define({
         item.instructions = { selected: selected(directory), unselected }
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
-        item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
+        item.permissions.push({
+          action: "edit",
+          resource: studio ? ".opencode/plans/*.md" : path.join(directory, "*"),
+          effect: "allow",
+        })
+        if (studio) {
+          item.permissions.push({ action: "shell", resource: "*", effect: "deny" })
+          item.permissions.push({ action: "subagent", resource: "*", effect: "deny" })
+        }
       })
     })
 

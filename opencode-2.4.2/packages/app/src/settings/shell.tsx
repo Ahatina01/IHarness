@@ -9,6 +9,7 @@ import type { LocalProject } from "@/shell/state/layout"
 import { DialogServer } from "@/servers/connect/dialog"
 import { LocationProvider } from "@/workspaces/location"
 import { SettingsGeneral } from "./general/general"
+import { StudioPermissions } from "./studio-permissions"
 import { SettingsAppearance } from "./appearance/appearance"
 import { experimentalSettingsAvailable, SettingsExperimental } from "./experimental/experimental"
 import { SettingsKeybinds } from "./keybinds/keybinds"
@@ -186,6 +187,7 @@ function RootSettings() {
 
   const prefetchWorkspaces = useWorkspacesPrefetch(reachable)
   const activeDirectory = useSettingsDirectory(reachable)
+  const studio = typeof document !== "undefined" && document.documentElement.dataset.studio === "true"
   createEffect(() => {
     const view = surface.view()
 
@@ -206,7 +208,10 @@ function RootSettings() {
 
   const groups = createMemo<SettingsNavGroup[]>(() =>
     [
-      { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
+      { items: [
+        ...rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })),
+        ...(studio ? [{ value: "security", icon: pageIcons.security, label: language.t(pageLabels.security) }] : []),
+      ] },
       {
         items: [
           ...serverTabs.map((item) => ({
@@ -261,6 +266,13 @@ function RootSettings() {
       <SettingsPanel value="shortcuts">
         <SettingsKeybinds active={surface.view().tab === "shortcuts"} />
       </SettingsPanel>
+      <Show when={studio && surface.view().tab === "security" && reachable()} keyed>
+        {(server) => (
+          <SettingsPanel value="security">
+            <StudioPermissions server={server} directory={activeDirectory()} />
+          </SettingsPanel>
+        )}
+      </Show>
       <PluginSettingsPages />
       <SettingsPanel value="experimental">
         <SettingsExperimental />

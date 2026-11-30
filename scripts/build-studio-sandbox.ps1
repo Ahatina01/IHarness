@@ -10,6 +10,17 @@ $shellPath = Join-Path $installation 'Common7/Tools/Launch-VsDevShell.ps1'
 & $shellPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 $source = Join-Path $PSScriptRoot 'studio-sandbox.cpp'
 $binary = Join-Path $nativeBuild 'studio-sandbox.exe'
+$jdk = (Get-Command javac.exe -ErrorAction Stop).Source
+$jar = Join-Path (Split-Path -Parent $jdk) 'jar.exe'
+$javaClasses = Join-Path $nativeBuild 'gradle-compat-classes'
+New-Item -ItemType Directory -Path $javaClasses -Force | Out-Null
+$javaSources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'studio-gradle') -Filter '*.java'
+& $jdk --release 17 -d $javaClasses @($javaSources.FullName)
+if ($LASTEXITCODE -ne 0) { throw 'The Gradle AppContainer helper did not compile.' }
+$manifest = Join-Path $nativeBuild 'gradle-compat-manifest.mf'
+Set-Content -LiteralPath $manifest -Encoding ascii -Value "Premain-Class: studio.sandbox.GradleCompatibility`n"
+& $jar --create --file (Join-Path $nativeBuild 'studio-gradle-compat.jar') --manifest $manifest -C $javaClasses .
+if ($LASTEXITCODE -ne 0) { throw 'The Gradle AppContainer helper was not packaged.' }
 Push-Location -LiteralPath $nativeBuild
 try {
     cl.exe /nologo /std:c++20 /W4 /WX /EHsc /MT /O2 $source "/Fe:$binary" /link userenv.lib advapi32.lib

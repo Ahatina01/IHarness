@@ -27,7 +27,12 @@ import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
 import { toolFailure } from "../runtime.js"
 import { studioEnabled } from "../../studio.js"
-import { runStudioSandbox, studioSandboxExecutable } from "../../studio-sandbox.js"
+import { studioBuildCandidate, studioBuildRule, studioShellRule } from "../../permission/studio-rules.js"
+import { prepareStudioSandbox, studioSandboxExecutable } from "../../studio-sandbox.js"
+import { studioToolchains } from "../../studio-dependency-cache.js"
+import { applyStudioResults, studioBuildFingerprint, studioResults, studioSnapshot } from "../../studio-results.js"
+import { parseStudioGitPush, prepareStudioGitPush, pushStudioGit, stageStudioGit, studioGitHubOrigin } from "../../studio-git.js"
+import { parseStudioGitHubAction, runStudioGitHubAction } from "../../studio-actions.js"
 
 export const name = "shell"
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
@@ -71,6 +76,15 @@ export const Input = Schema.Struct({
       "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
   }),
   timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
+  network: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "Studio only. Request Internet access for this command. The approval does not grant credentials.",
+  }),
+  writeback: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "Studio only. Request a separate review to save successful command output inside the selected project.",
+  }),
+  cache: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "Studio only. With network: true, request saving downloaded npm, pip, or Gradle dependency cache entries for this project. Cached entries execute only inside future AppContainers.",
+  }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
       "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
@@ -386,6 +400,9 @@ export const Plugin = {
         return yield* new ToolFailure({ message: "The Studio sandbox runs foreground commands. Remove the background option." })
       if (!input.command.trim() || input.command.includes("\0") || input.command.length > 8_000)
         return yield* new ToolFailure({ message: "Supply a Windows command of no more than 8,000 characters." })
+      const toolchains = studioToolchains(input.command)
+      if (input.cache && (input.network !== true || !toolchains.some((tool) => tool === "node" || tool === "java" || tool === "python")))
+        return yield* new ToolFailure({ message: "A dependency cache update requires Internet approval and a supported package manager." })
 
       const workingDirectory = yield* currentWorkingDirectory
       const cwd = input.workdir ?? workingDirectory.absolute
@@ -408,24 +425,138 @@ export const Plugin = {
       const request = requests.find((item) => item.action === "shell")
       if (!request || requests.some((item) => item.action === "external_directory"))
         return yield* new ToolFailure({ message: "Studio could not verify the scope of the command." })
-      yield* permission.assert({
+      const push = yield* Effect.try({ try: () => parseStudioGitPush(input.command), catch: (cause) => cause })
+      const action = yield* Effect.try({ try: () => parseStudioGitHubAction(input.command), catch: (cause) => cause })
+      if ((push || action) && target.resource !== ".")
+        return yield* new ToolFailure({ message: "Run this GitHub operation from the selected project's root." })
+      if ((push || action) && (input.cache || input.writeback))
+        return yield* new ToolFailure({ message: "GitHub operations use a separate broker and cannot request shell cache or writeback." })
+      const destination = push
+        ? yield* Effect.tryPromise((signal) => prepareStudioGitPush(location.directory, push, signal))
+        : undefined
+      const origin = action
+        ? yield* Effect.tryPromise((signal) => studioGitHubOrigin(location.directory, signal))
+        : undefined
+      const timeout = Math.min(input.timeout || DEFAULT_TIMEOUT_MS, 600_000)
+      const ruleCommand = {
+        command: input.command,
+        workdir: target.resource,
+        network: !!(origin || destination) || input.network === true,
+        writeback: input.writeback === true,
+        cache: input.cache === true,
+        timeout,
+      }
+      const shellPermission = {
         action: "shell",
         resources: [...new Set([input.command, ...request.resources])],
         studioIsolated: true,
-        metadata: { input: { command: input.command, workdir: target.resource }, studioSandbox: true },
+        metadata: {
+          input: {
+            command: input.command,
+            workdir: target.absolute,
+            ...(destination ? { destination: destination.url + " " + destination.ref + " @ " + destination.commit } : {}),
+            ...(origin ? { destination: origin } : {}),
+          },
+          studioSandbox: true,
+          studioNetwork: ruleCommand.network,
+          studioWriteback: action?.type === "artifact" || (!destination && !origin && input.writeback === true),
+          ...(input.cache ? { studioCache: true } : {}),
+          ...(destination ? { studioGitHub: true, studioDryRun: destination.dryRun } : {}),
+          ...(origin ? { studioActions: true, studioActionDispatch: action?.type === "dispatch" } : {}),
+        },
         ...Permission.invocation(context),
-      })
+      } satisfies Permission.AssertInput
+      const reviewStagedBuild = studioBuildCandidate(ruleCommand) &&
+        (yield* permission.studioSettings()).profile !== "strict"
+      if (reviewStagedBuild) yield* permission.assertNotDenied(shellPermission)
+      else yield* permission.assert({ ...shellPermission, studioRule: studioShellRule(ruleCommand) })
       const checked = yield* access.resolve({ path: target.absolute, kind: "directory" })
-      const timeout = Math.min(input.timeout || DEFAULT_TIMEOUT_MS, 600_000)
-      const execute = Effect.tryPromise((signal) =>
-        runStudioSandbox({
-          executable,
-          workspace: location.directory,
-          directory: checked.absolute,
-          command: input.command,
-          timeout,
-          signal,
+      if (checked.absolute !== target.absolute)
+        return yield* new ToolFailure({ message: "Working directory changed while waiting for approval." })
+      const git = toolchains.includes("git")
+      const execute = Effect.acquireUseRelease(
+        Effect.tryPromise((signal) => prepareStudioSandbox({
+          executable, workspace: location.directory, directory: checked.absolute, signal,
+          toolchain: destination || origin ? "git-metadata" : toolchains,
+        })),
+        (sandbox) => Effect.gen(function* () {
+          if (origin && action) {
+            const verified = yield* Effect.tryPromise((signal) => studioGitHubOrigin(sandbox.workspace, signal))
+            if (verified !== origin)
+              return yield* new ToolFailure({ message: "GitHub origin changed while waiting for approval." })
+            const start = Date.now()
+            const result = yield* Effect.tryPromise((signal) =>
+              runStudioGitHubAction(sandbox.staged, origin, action, AbortSignal.any([signal, AbortSignal.timeout(timeout)])),
+            )
+            if (!("file" in result) || !result.file)
+              return { exit: 0, output: result.output, wallTimeSeconds: (Date.now() - start) / 1000, saved: 0 }
+
+            const review = yield* Effect.tryPromise((signal) => studioResults(sandbox.staged, new Map(), false, signal))
+            if (review.changes.length !== 1 || review.changes[0]?.file !== result.file)
+              return yield* new ToolFailure({ message: "The GitHub broker produced an unexpected artifact path." })
+            yield* permission.assert({
+              action: "edit",
+              resources: [result.file],
+              metadata: {
+                studioImport: true,
+                input: { command: input.command, workdir: sandbox.workspace, destination: result.file },
+                diff: review.preview,
+              },
+              ...Permission.invocation(context),
+            })
+            yield* Effect.tryPromise((signal) => applyStudioResults(sandbox.workspace, sandbox.staged, review.changes, signal))
+            return { exit: 0, output: result.output + "\nSaved " + result.file, wallTimeSeconds: (Date.now() - start) / 1000, saved: 1 }
+          }
+          const repository = git && (yield* Effect.tryPromise((signal) =>
+            stageStudioGit(sandbox.workspace, sandbox.staged, signal),
+          ))
+          if (reviewStagedBuild) {
+            const fingerprint = yield* Effect.tryPromise((signal) => studioBuildFingerprint({
+              roots: [sandbox.staged, sandbox.toolchainDirectory, ...sandbox.cacheDirectories],
+              runner: executable,
+              signal,
+            })).pipe(Effect.option)
+            yield* permission.assert({
+              ...shellPermission,
+              studioRule: Option.getOrUndefined(Option.map(fingerprint, (digest) => studioBuildRule(ruleCommand, digest))),
+            })
+          }
+          if (destination && push) {
+            const verified = yield* Effect.tryPromise((signal) => prepareStudioGitPush(sandbox.workspace, push, signal))
+            if (verified.url !== destination.url || verified.ref !== destination.ref || verified.commit !== destination.commit)
+              return yield* new ToolFailure({ message: "Git push destination or branch changed while waiting for approval." })
+            const start = Date.now()
+            const result = yield* Effect.tryPromise((signal) => pushStudioGit(sandbox.staged, destination, signal))
+            return { exit: result.code, output: result.output, wallTimeSeconds: (Date.now() - start) / 1000, saved: 0 }
+          }
+          const before = input.writeback
+            ? yield* Effect.tryPromise((signal) => studioSnapshot(sandbox.staged, repository, signal))
+            : undefined
+          const result = yield* Effect.tryPromise((signal) =>
+            sandbox.execute(input.command, timeout, input.network === true, signal),
+          )
+          if (input.cache && result.exit === 0) {
+            yield* Effect.tryPromise((signal) => sandbox.retainCache(signal))
+            result.output += "\nSaved the dependency cache for this project."
+          }
+          if (!before || result.exit !== 0)
+            return { ...result, saved: 0 }
+          const review = yield* Effect.tryPromise((signal) => studioResults(sandbox.staged, before, repository, signal))
+          if (!review.changes.length) return { ...result, saved: 0 }
+          yield* permission.assert({
+            action: "edit",
+            resources: review.changes.map((change) => change.file),
+            metadata: {
+              studioImport: true,
+              input: { command: input.command, workdir: sandbox.workspace },
+              diff: review.preview,
+            },
+            ...Permission.invocation(context),
+          })
+          yield* Effect.tryPromise((signal) => applyStudioResults(sandbox.workspace, sandbox.staged, review.changes, signal))
+          return { ...result, saved: review.changes.length }
         }),
+        (sandbox) => Effect.promise(sandbox.close),
       )
       const result = context.cancel
         ? yield* Effect.raceFirst(
@@ -434,11 +565,15 @@ export const Plugin = {
           )
         : yield* execute
       return toolResult({
-        ...result,
+        wallTimeSeconds: result.wallTimeSeconds,
         exit: result.exit ?? undefined,
         status: "completed",
         truncated: result.exit === 125,
-        output: result.output + "\nWindows AppContainer used a temporary copy. The live project was not changed by the command.",
+        output: result.output + (destination || origin
+          ? ""
+          : result.saved
+          ? "\nApplied " + result.saved + " approved project file changes."
+          : "\nThe command ran in Windows AppContainer. No project files were imported."),
       }, timeout)
     })
 
@@ -497,7 +632,7 @@ export const Plugin = {
               }
             : { codemode: false },
           description: studioEnabled()
-            ? "Run a foreground Windows cmd.exe command after manual approval in a temporary AppContainer copy. Windows system tools are available. The live project is not changed. Use the edit and patch tools for approved changes. The sandbox has no network."
+            ? "Run a foreground Windows cmd.exe command in AppContainer. Use network: true for public Internet access, cache: true to keep downloaded npm, pip, or Gradle dependencies, and writeback: true for a separate approval to save outputs. Use a standalone git push [remote] [branch] or a supported gh workflow/run command at the project root for a separately authorized GitHub operation. Artifact downloads require an additional save approval."
             : description(shellName),
           input: Input,
           output: StructuredOutput,

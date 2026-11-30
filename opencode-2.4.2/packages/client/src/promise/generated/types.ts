@@ -296,17 +296,17 @@ export type ProjectCommands = { start?: string }
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
+export type PermissionSavedID = string
+
 export type PermissionID = string
 
 export type PermissionSource = { type: "tool"; messageID: string; id: string }
-
-export type PermissionSavedID = string
 
 export type CommandInfo = { name: string; description?: string }
 
 export type RpcOutput = { output?: any }
 
-export type PermissionReply = "once" | "always" | "reject"
+export type PermissionReply = "once" | "session" | "always" | "reject"
 
 export type PtyID = string
 
@@ -854,6 +854,14 @@ export type Project = {
   sandboxes: Array<string>
 }
 
+export type PermissionSavedInfo = {
+  id: PermissionSavedID
+  projectID: ProjectID
+  action: string
+  resource: string
+  time: { created: number; updated: number }
+}
+
 export type PermissionRequest = {
   id: PermissionID
   sessionID: SessionID
@@ -863,14 +871,6 @@ export type PermissionRequest = {
   metadata?: { [x: string]: JsonValue }
   source?: PermissionSource
   message?: string
-}
-
-export type PermissionSavedInfo = {
-  id: PermissionSavedID
-  projectID: ProjectID
-  action: string
-  resource: string
-  time: { created: number; updated: number }
 }
 
 export type Pty = {
@@ -4465,6 +4465,32 @@ export type FormListInput = { readonly location?: { readonly directory?: string 
 
 export type FormListOutput = { location: LocationPublicRef; data: Array<FormInfo> }
 
+export type PermissionStudioGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+
+export type PermissionStudioGetOutput = {
+  enabled: boolean
+  profile: "strict" | "balanced" | "trusted"
+  rules: Array<PermissionSavedInfo>
+  journal: Array<{
+    time: number | "Infinity" | "-Infinity" | "NaN"
+    sessionID: SessionID
+    action: string
+    result: "allow" | "deny"
+    rule?: string | null
+  }>
+}
+
+export type PermissionStudioUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly change:
+    | { readonly type: "profile"; readonly profile: "strict" | "balanced" | "trusted" }
+    | { readonly type: "reset" }
+    | { readonly type: "remove"; readonly id: string }
+    | { readonly type: "edit"; readonly id: string; readonly command: string; readonly workdir: string }
+}
+
+export type PermissionStudioUpdateOutput = { updated: boolean }
+
 export type PermissionRequestListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type PermissionRequestListOutput = { location: LocationPublicRef; data: Array<PermissionRequest> }
@@ -4509,7 +4535,7 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
 export type PermissionReplyInput = {
   readonly sessionID: string
   readonly requestID: string
-  readonly decision: "once" | "always" | "reject"
+  readonly decision: "once" | "session" | "always" | "reject"
   readonly message?: string | undefined
 }
 
